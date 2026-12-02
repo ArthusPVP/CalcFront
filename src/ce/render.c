@@ -20,7 +20,8 @@ int16_t r_sel = -1;
 
 #define VRAM ((uint8_t *)0xD40000)
 
-static uint8_t colLUT[256];
+/* tile -> colour; src/asm/preview.s indexes it by its low address byte */
+uint8_t colLUT[256] __attribute__((aligned(256)));
 /* read by the assembly (src/asm/draw.s) */
 uint8_t zsh;           /* log2(zoom) */
 uint8_t railLo, railN; /* rail mark inside big tiles: offset and size */
@@ -645,7 +646,9 @@ static void overlays(bool all)
         if (!IS_STRUCT(u->type)) continue;
         drawnAt[i] = NO_TILE;
         drawnType[i] = u->type;
-        if (!all && !dirtyAny) continue; /* nothing painted over: still on screen */
+        /* zoomed all the way out the icons would hide the map (issue #10);
+         * zoom changes redraw everything, so none is left behind */
+        if (zoom == 1 || (!all && !dirtyAny)) continue; /* nothing painted over: still on screen */
         scr_xy(u->pos, &cx, &cy);
         if (!on_screen(cx, cy) || !(all || touched(cx - 9, cy - 4, cx + 9, cy + 7))) continue;
 #ifdef CF_PERF
@@ -722,19 +725,19 @@ static void cursor_box(int cx, int cy, int r, int *x0, int *y0, int *x1, int *y1
 
 static void cursor(void)
 {
-    int cx = ((int)curx - camx) << zsh, cy = ((int)cury - camy) << zsh, k;
+    int cx = ((int)curx - camx) << zsh, cy = ((int)cury - camy) << zsh;
     if (zoom >= 4) {
         outline(cx, cy, zoom, C_WHITE);
         outline(cx - 1, cy - 1, zoom + 2, C_BLACK);
     } else {
+        /* white cross on a 3-pixel black one: visible on light and dark ground */
         int mx = cx + (zoom >> 1), my = cy + (zoom >> 1);
-        for (k = 2; k <= 6; k++) {
-            uint8_t c = k == 6 ? C_BLACK : C_WHITE;
-            px(mx + k, my, c);
-            px(mx - k, my, c);
-            px(mx, my + k, c);
-            px(mx, my - k, c);
-        }
+        fill(mx - 6, my - 1, 13, 3, C_BLACK);
+        fill(mx - 1, my - 6, 3, 13, C_BLACK);
+        fill(mx - 5, my, 4, 1, C_WHITE);
+        fill(mx + 2, my, 4, 1, C_WHITE);
+        fill(mx, my - 5, 1, 4, C_WHITE);
+        fill(mx, my + 2, 1, 4, C_WHITE);
         px(mx, my, C_WHITE);
     }
     curSX = cx;
@@ -750,9 +753,8 @@ static void erase_cursor(void)
         paint_rect(curSX - 1, curSY - 1, curSX + zoom, curSY + zoom);
     else {
         int mx = curSX + (zoom >> 1), my = curSY + (zoom >> 1);
-        paint_rect(mx - 6, my, mx + 6, my);
-        paint_rect(mx, my - 6, mx, my - 1);
-        paint_rect(mx, my + 1, mx, my + 6);
+        paint_rect(mx - 6, my - 1, mx + 6, my + 1);
+        paint_rect(mx - 1, my - 6, mx + 1, my + 6);
     }
     if (curRing) ring(curSX + (zoom >> 1), curSY + (zoom >> 1), curRing, UNDER);
     curSX = -100;
@@ -1008,21 +1010,58 @@ void r_icon(uint8_t type, int x, int y)
     vh = oh;
 }
 
-/* whole map, shrunk to fit the viewport (setup screen) */
+/* the setup screen's map preview walks the map step/256 tiles a pixel (8.8
+ * fixed point, with an 8-bit carry); dt gets the tiles to move on after each
+ * of n pixels, then 0xFF (entries stay below: the map has < 65536 tiles) */
+static uint8_t pvDt[SCR_W + 1]; /* static: on the stack it makes r_preview's frame far */
+static void preview_steps(uint8_t *dt, unsigned n, unsigned step)
+{
+    uint8_t sh = (uint8_t)(step >> 8), sl = (uint8_t)step, fx = 0;
+    do *dt++ = (uint8_t)(sh + ((fx += sl) < sl));
+    while (--n);
+    *dt = 0xFF;
+}
+
+/* one preview row from d, a pixel per dt entry; when shrinking (step > 1
+ * tile) a pixel shows land if any of the 2x2 tiles at its corner is, so thin
+ * coasts and islands do not vanish */
+#if defined(CF_NOASM) || defined(CF_SELFTEST)
+static void preview_row_c(uint8_t *d, const uint8_t *src, const uint8_t *dt, unsigned W, bool shrink)
+{
+    do {
+        uint8_t b = *src;
+        if (shrink && !IS_LAND(b) && !IS_LAND(b = src[1]) && !IS_LAND(b = src[W])) b = src[W + 1];
+        *d++ = colLUT[b];
+        src += *dt++;
+    } while (*dt != 0xFF);
+}
+#endif
+#ifdef CF_NOASM
+#define preview_row preview_row_c
+#else
+void preview_row(uint8_t *d, const uint8_t *src, const uint8_t *dt, unsigned W, bool shrink);
+#endif
+_Static_assert(T_TERR == 0x60, "preview.s");
+
+/* whole map, scaled to fill the viewport with its aspect kept (setup screen) */
 void r_preview(void)
 {
-    uint8_t step = 1;
-    int sx, sy, w, h, ox, oy;
-    while ((int)g_W > SCR_W * step || (int)g_H > vh * step) step++;
-    w = g_W / step;
-    h = g_H / step;
-    ox = (SCR_W - w) / 2;
-    oy = (vh - h) / 2;
+    unsigned W = g_W, step = (W * 256 + SCR_W - 1) / SCR_W, t = ((unsigned)g_H * 256 + vh - 1) / vh;
+    int y, w, h;
+    uint8_t *dst, sh, sl, fy = 0;
+    tile_t ty = 0;
+    if (t > step) step = t;
+    sh = (uint8_t)(step >> 8);
+    sl = (uint8_t)step;
+    w = (int)(W * 256 / step);
+    h = (int)((unsigned)g_H * 256 / step);
+    preview_steps(pvDt, (unsigned)w, step);
     memset(VRAM + (unsigned)vy0 * SCR_W, C_VOID, (unsigned)vh * SCR_W);
-    for (sy = 0; sy < h; sy++) {
-        uint8_t *dst = VRAM + (unsigned)(vy0 + oy + sy) * SCR_W + ox;
-        tile_t row = g_rowStart[sy * step];
-        for (sx = 0; sx < w; sx++) dst[sx] = colLUT[g_map[row + sx * step]];
+    dst = VRAM + (unsigned)(vy0 + (vh - h) / 2) * SCR_W + (SCR_W - w) / 2;
+    for (y = 0; y < h; y++, dst += SCR_W) {
+        preview_row(dst, g_map + g_rowStart[ty], pvDt, W, step > 256);
+        ty += sh;
+        if ((fy += sl) < sl) ty++;
     }
 }
 
@@ -1161,6 +1200,17 @@ uint16_t draw_selftest(void)
             bad += on_screen(cx, cy) != (cx > -12 && cx < SCR_W + 12 && cy > -12 && cy < vh + 12);
         }
         }
+        bad += st_cmp();
+    }
+    /* setup-screen preview rows (src/asm/preview.s), growing and shrinking
+     * (steps 256 and 257 on the edge), from random tiles of this map */
+    for (k = 0; k < 300; k++) {
+        unsigned step = k < 2 ? 256 + k : 48 + st_rnd(1000), n = (g_W - 2) * 256 / step;
+        const uint8_t *s = g_map + g_rowStart[st_rnd(g_H - 1)] + st_rnd(g_W);
+        if (n > SCR_W) n = SCR_W;
+        preview_steps(pvDt, 1 + st_rnd(n), step);
+        preview_row(VRAM, s, pvDt, g_W, step > 256);
+        preview_row_c(VRAM + 120 * SCR_W, s, pvDt, g_W, step > 256);
         bad += st_cmp();
     }
     st_flip();

@@ -59,7 +59,9 @@ static uint8_t ship_advance(unit_t *u)
     if (u->pos == u->dst) return 1;
     d = path_step(u->path, u->timer2);
     if (d < 0) {
-        /* end of a truncated route (or none yet): plan the rest */
+        /* end of a truncated route (or none yet): plan the rest, in a tick
+         * of its own */
+        if (path_busy()) return 0;
         path_release(u->path);
         u->timer2 = 0;
         u->path = path_find(u->pos, u->dst);
@@ -511,6 +513,7 @@ static void patrol_step(unit_t *u)
         return;
     }
     if (u->path == 0xFF) {
+        if (path_busy()) return;
         u->path = path_find(u->pos, u->tgt);
         u->timer2 = 0;
         if (u->path == 0xFF) {

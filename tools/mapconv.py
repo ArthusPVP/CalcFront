@@ -52,9 +52,13 @@ MAPS = [
     ("australia", "CFAUSTRL", "Australia", False),
     ("pangaea", "CFPANGEA", "Pangaea", False),
     ("mars", "CFMARS", "Mars", True),
+    ("france", "CFFRANCE", "France", True),
 ]
 
 NORMAL_MAXDIM = 256
+# square maps reach the tile limit at 252x252: a smaller Normal (the tiles of a
+# 256x128 one) leaves that size for the Large version
+NORMAL_MAXDIM_OF = {"france": 181}
 LARGE_TILES = 64000      # w*h must stay below 65535 (16-bit tile index)
 MIN_W = 128              # the game's row lookup needs maps at least 128 wide
 MAX_H = 512
@@ -168,8 +172,9 @@ def convert(mid, var, disp, large):
     mag0 = (raw & 0x1F).astype(np.float32)
 
     sizes = []
-    sc = max(W0, H0) / NORMAL_MAXDIM
-    w, h = min(NORMAL_MAXDIM, max(MIN_W, round(W0 / sc))), min(NORMAL_MAXDIM, round(H0 / sc))
+    maxdim = NORMAL_MAXDIM_OF.get(mid, NORMAL_MAXDIM)
+    sc = max(W0, H0) / maxdim
+    w, h = min(maxdim, max(MIN_W, round(W0 / sc))), min(maxdim, round(H0 / sc))
     while w * h > LARGE_TILES:  # tile indices are 16-bit and 0xFFFF means "none"
         w, h = w - 1, h - 1
     sizes.append((w, h))

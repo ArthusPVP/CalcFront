@@ -1,6 +1,6 @@
 **CalcFront** is a territory conquest strategy game for the TI-84 Plus CE, inspired by [OpenFront](https://openfront.io). Spawn anywhere on a real-world map, grow your army, push your borders, build ports, factories and railways, fight at sea, make and break alliances, and launch nukes, against up to 30 computer players.
 
-- 15 maps converted from OpenFront (World, Europe, Africa, Asia, the Americas, Oceania, MENA, Mars...), seven of them also in a Large size
+- 16 maps converted from OpenFront (World, Europe, Africa, Asia, the Americas, Oceania, MENA, France, Mars...), eight of them also in a Large size
 - OpenFront's rules: troop growth and caps, terrain, defense posts, boats, ports and trade ships, factories, railways and trains, warships, silos, SAMs, atom and hydrogen bombs, MIRVs, alliances and betrayal
 - smart nations with four difficulties (Easy to Impossible) and passive tribes
 - save and resume, a clean screen, and a hidden pro mode that shows every number

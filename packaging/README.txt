@@ -3,7 +3,7 @@ https://github.com/ArthusPVP/CalcFront
 
 WHAT IS IN THIS ZIP
   CALCFRNT.8xp   the game
-  maps/*.8xv     the 15 maps (send all of them, or only the ones you want)
+  maps/*.8xv     the 16 maps (send all of them, or only the ones you want)
 
 1. INSTALL THE CE C LIBRARIES FIRST (required, free)
    CalcFront needs the standard "CE C libraries" (graphx, keypadc, fileioc, ...).

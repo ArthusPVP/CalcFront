@@ -97,11 +97,11 @@ as fast in C, so C).
 the benchmark's checksums (calculator) must equal the PC harness's at every
 checkpoint, and a self-test build compares every assembly routine with its
 C version on random and edge inputs and on copies of the live game:
-`make CFLAGS="-Wall -Wextra -Oz -fno-inline-functions -fno-jump-tables -DCF_SELFTEST -DCF_TESTS=3"`
+`make CFLAGS="-Wall -Wextra -Oz -fno-inline-functions -fno-jump-tables -DCF_SELFTEST -DCF_TESTS=1"`
 (same `LTOFLAGS`). At tick 500 of a game it shows the mismatches per module,
 all of which must be 0. All the tests together do not fit in RAM next to the
-game's work area, so `CF_TESTS` picks some: 1 attack, 2 map, 4 economy,
-8 units, 16 drawing (3 and 28 cover everything in two builds). The profiling
+game's work area, so `CF_TESTS` picks one per build: 1 attack, 2 map,
+4 economy, 8 units, 16 drawing. The profiling
 build only checks `fx.s`. `-DCF_NOASM` builds the game on the C versions alone
 (the makefile then leaves `src/asm/` out).
 

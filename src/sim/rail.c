@@ -98,41 +98,54 @@ static void link(uint8_t a, uint8_t b)
 
 static void rebuild(void)
 {
-    uint8_t i, j, r = range_tiles(), rr = (uint8_t)(r + r / 3), nw = cur ^ 1;
+    uint8_t i, j, sa, sb, r = range_tiles(), rr = (uint8_t)(r + r / 3), nw = cur ^ 1;
+    /* the finished factories, then the stations with their columns and rows,
+     * listed once (in the station BFS's and the route search's scratch, free
+     * here): the loops below then skip all other units */
+    uint8_t *fac = bfsPrev, *st = bfsQ, nf = 0, ns = 0;
+    uint16_t *sx = g_mem->vlist, *sy = sx + MAX_UNITS;
     uint16_t k;
     dirty = false;
     memset(adj, NONE, sizeof adj);
     nEdges[nw] = 0;
 
     /* stations: near a finished factory */
+    for (i = 0; i < g_unHi; i++)
+        if (g_un[i].type == U_FACTORY && BUILT(&g_un[i])) fac[nf++] = i;
     for (i = 0; i < g_unHi; i++) {
         unit_t *u = &g_un[i];
         if (!IS_STATIONABLE(u->type)) continue;
         u->aux &= (uint8_t)~1;
         if (!BUILT(u)) continue;
-        for (j = 0; j < g_unHi; j++) {
-            unit_t *f = &g_un[j];
-            if (f->type == U_FACTORY && BUILT(f) && near(f->pos, u->pos, r)) {
+        for (sa = 0; sa < nf; sa++)
+            if (near(g_un[fac[sa]].pos, u->pos, r)) {
                 u->aux |= 1;
                 break;
             }
+        if (u->aux & 1) {
+            sx[ns] = tx(u->pos);
+            sy[ns] = ty(u->pos);
+            st[ns++] = i;
         }
     }
     /* links: each station to its nearest stations, straight over land */
-    for (i = 0; i < g_unHi; i++) {
+    for (sa = 0; sa < ns; sa++) {
         uint8_t blocked[6], nb = 0, k;
-        if (!is_station(&g_un[i])) continue;
+        i = st[sa];
         while (degree(i) < MAX_ADJ && nb < sizeof blocked) {
             uint8_t best = NONE;
             uint16_t bd = 0xFFFF;
-            for (j = 0; j < g_unHi; j++) {
-                uint16_t d;
-                if (j == i || !is_station(&g_un[j]) || linked(i, j) || degree(j) >= MAX_ADJ)
-                    continue;
+            for (sb = 0; sb < ns; sb++) {
+                /* near() and mdist(), from the listed columns and rows */
+                uint16_t dx = sx[sa] > sx[sb] ? sx[sa] - sx[sb] : sx[sb] - sx[sa];
+                uint16_t dy = sy[sa] > sy[sb] ? sy[sa] - sy[sb] : sy[sb] - sy[sa], d;
+                if (dx > rr || dy > rr || (uint16_t)(dx * dx + dy * dy) > (uint16_t)rr * rr) continue;
+                j = st[sb];
+                if (j == i || linked(i, j) || degree(j) >= MAX_ADJ) continue;
                 for (k = 0; k < nb && blocked[k] != j; k++)
                     ;
-                if (k < nb || !near(g_un[i].pos, g_un[j].pos, rr)) continue;
-                d = mdist(g_un[i].pos, g_un[j].pos);
+                if (k < nb) continue;
+                d = (uint16_t)(dx + dy);
                 if (d < bd) {
                     bd = d;
                     best = j;

@@ -24,7 +24,6 @@ FORCE_INLINE uint24_t shr8_32(const uint32_t *v)
     return r;
 #endif
 }
-#define FITS24(v) (((const uint8_t *)&(v))[3] == 0) /* little endian */
 
 /* the low 24 bits of a 32-bit value */
 FORCE_INLINE uint24_t lo24(const uint32_t *v)
@@ -374,11 +373,12 @@ static void annex_all(uint8_t att, uint8_t def)
 {
     player_t *dp = &g_pl[def];
     uint16_t x, y, x0 = dp->minx, x1 = dp->maxx, y0 = dp->miny, y1 = dp->maxy;
-    for (y = y0;; y++) {
+    /* at most 2 tiles left in a box that can be large: stop at the last one */
+    for (y = y0; dp->tiles; y++) {
+        const uint8_t *row = g_map + g_rowStart[y];
         for (x = x0;; x++) {
-            tile_t t = TILE(x, y);
-            uint8_t b = g_map[t];
-            if (IS_LAND(b) && (b & T_OWNER) == def) conquer(t, att);
+            uint8_t b = row[x];
+            if (IS_LAND(b) && (b & T_OWNER) == def) conquer(TILE(x, y), att);
             if (x == x1) break;
         }
         if (y == y1) break;

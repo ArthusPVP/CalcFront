@@ -448,7 +448,9 @@ static void blast(tile_t c, uint8_t rin, uint8_t rout, uint8_t by)
             o = b & T_OWNER;
             if (o) {
                 player_t *v = &g_pl[o];
-                sub_troops(o, v->troops / (v->tiles + 1u));
+                uint32_t tr = v->troops;
+                /* (24-bit division when it fits: the 32-bit one is a slow call) */
+                sub_troops(o, FITS24(tr) ? (uint24_t)tr / (uint24_t)(v->tiles + 1u) : tr / (v->tiles + 1u));
                 if (o != by) rel_add(o, by, -5);
             }
             relinquish(t);

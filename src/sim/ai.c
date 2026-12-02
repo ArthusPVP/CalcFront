@@ -334,7 +334,7 @@ static void nation_boat(uint8_t p)
     uint16_t bd = 0xFFFF;
     uint32_t vt = 0xFFFFFFFF, limit;
     tile_t home = TILE((pl->minx + pl->maxx) / 2, (pl->miny + pl->maxy) / 2);
-    if (pl->boats >= 1 + (g_cfg.difficulty >= DIFF_HARD)) return;
+    if (pl->boats >= 1 + (g_cfg.difficulty >= DIFF_HARD) || path_busy()) return;
     seas = coast_bodies(p); /* only aim at coasts on seas we can sail */
     if (!seas) return;
 

@@ -14,16 +14,16 @@ alliances (and break them), and launch nukes, against up to 30 computer players.
 
 | | | |
 |:-:|:-:|:-:|
-| ![Title screen](docs/screenshots/title.png) | ![Game setup with the Large map option](docs/screenshots/setup.png) | ![Early game: troop bar while attacking](docs/screenshots/attack.png) |
-| ![Late game over Africa: ports, cities, trade ships and warships](docs/screenshots/africa.png) | ![Whole world at zoom 1](docs/screenshots/world.png) | ![Build menu with prices](docs/screenshots/build.png) |
+| ![Title screen](docs/screenshots/title.png) | ![Game setup: map, difficulty and opponents](docs/screenshots/setup.png) | ![Early game: attacking free land, troops away in orange](docs/screenshots/attack.png) |
+| ![Build menu with prices (pro mode)](docs/screenshots/build.png) | ![Later on: nations spread over the world](docs/screenshots/world.png) | ![Victory: 80% of the land](docs/screenshots/victory.png) |
 
 *Screenshots from the CEmu emulator.*
 
 ## Features
 
-- **15 maps converted from OpenFront**: World, Europe, Africa, Asia, North America,
+- **16 maps converted from OpenFront**: World, Europe, Africa, Asia, North America,
   South America, Oceania, MENA, Britannia, Japan, Black Sea, Italia, Australia,
-  Pangaea and Mars. Seven of them also come in a **Large** version with about
+  Pangaea, Mars and France. Eight of them also come in a **Large** version with about
   twice as many tiles (World goes from 256×128 to 357×178).
 - **Computer opponents**: *nations* (smart AI, with the real names and start
   positions from each map) and *tribes* (the passive grey bots of OpenFront).
@@ -183,11 +183,13 @@ and the game clock. The same code turns it off; the choice is remembered.
 | Australia | 256×192 | | 7 |
 | Pangaea | 252×252 | | 28 |
 | Mars | 256×128 | 357×178 | 6 |
+| France | 181×181 | 252×252 | 25 |
 
 Each map is one AppVar (`CFxxxxxx.8xv`, 2–12 KB) holding all its sizes. A map
 holds at most 64,000 tiles (the limit of 16-bit tile indices and of the free
 half of the screen memory where the map lives). Africa is already at that size,
-so it has no Large version. Previews are in [`maps/preview`](maps/preview).
+so it has no Large version. France gets a smaller Normal size instead, so that
+its Large version can use the whole limit. Previews are in [`maps/preview`](maps/preview).
 
 ## Building from source
 

@@ -348,36 +348,41 @@ tile_t random_water_near(tile_t c, uint8_t r, uint8_t comp)
     return NO_TILE;
 }
 
-/* own land tile next to water body `comp`, closest to `to` (Manhattan) */
+/* own land tile next to water body `comp`, closest to `to` (Manhattan), the
+ * first in map order on a tie. Rows outward from to's, each cut to the
+ * columns that can still beat the best so far: a big nation's whole box
+ * took up to 0.3 s on the calculator. */
 tile_t nearest_own_shore(uint8_t p, tile_t to, uint8_t comp)
 {
     player_t *pl = &g_pl[p];
-    uint16_t x, y, tox = tx(to), toy = ty(to);
+    int tox = (int)tx(to), toy = (int)ty(to), k, s;
     int16_t W = (int16_t)g_W;
     tile_t best = NO_TILE;
     uint16_t bd = 0xFFFF;
     if (!pl->tiles) return NO_TILE;
-    for (y = pl->miny;; y++) {
-        uint16_t dy = y > toy ? y - toy : toy - y;
-        if (dy < bd) { /* rows farther than the best so far cannot win */
-            const uint8_t *row = g_map + g_rowStart[y];
-            for (x = pl->minx;; x++) {
+    for (k = 0; k <= (int)bd && (toy - k >= (int)pl->miny || toy + k <= (int)pl->maxy); k++)
+        for (s = -1; s <= 1; s += 2) {
+            int y = toy + s * k, x, x0, x1, h = (int)bd - k;
+            const uint8_t *row;
+            if ((s > 0 && !k) || y < (int)pl->miny || y > (int)pl->maxy) continue;
+            x0 = tox - h > (int)pl->minx ? tox - h : (int)pl->minx;
+            x1 = tox + h < (int)pl->maxx ? tox + h : (int)pl->maxx;
+            row = g_map + g_rowStart[y];
+            for (x = x0; x <= x1; x++) {
                 const uint8_t *q = row + x;
                 uint8_t b = *q;
                 if (IS_LAND(b) && (b & T_OWNER) == p &&
                     ((q[1] & (T_TERR | T_COMP)) == comp || (q[-1] & (T_TERR | T_COMP)) == comp ||
                      (q[W] & (T_TERR | T_COMP)) == comp || (q[-W] & (T_TERR | T_COMP)) == comp)) {
-                    uint16_t d = (uint16_t)((x > tox ? x - tox : tox - x) + dy);
-                    if (d < bd) {
+                    uint16_t d = (uint16_t)((x > tox ? x - tox : tox - x) + k);
+                    tile_t t = (tile_t)(q - g_map);
+                    if (d < bd || (d == bd && t < best)) {
                         bd = d;
-                        best = (tile_t)(q - g_map);
+                        best = t;
                     }
                 }
-                if (x == pl->maxx) break;
             }
         }
-        if (y == pl->maxy) break;
-    }
     return best;
 }
 
@@ -443,9 +448,13 @@ static uint8_t pathRefs[MAX_PATHS];
 static uint8_t pathOk[MAX_PATHS]; /* 0 empty, 1 complete, 2 truncated */
 static uint8_t pathAge[MAX_PATHS];
 static uint8_t pathClock;
+static uint24_t searchTick; /* tick of the last route search */
+
+bool path_busy(void) { return searchTick == g_tick; }
 
 void path_reset(void)
 {
+    searchTick = (uint24_t)-1;
     memset(pathRefs, 0, sizeof pathRefs);
     memset(pathOk, 0, sizeof pathOk);
 }
@@ -568,9 +577,14 @@ static uint8_t open_cross(const uint8_t *base, uint8_t w, uint8_t h, uint8_t c0,
  * start, and any route search finishes it first if needed. */
 static uint8_t prepRow, guideIdx = 0xFF, guideVar;
 static bool prepDone;
+/* the cell numbering own_shore_by_sea() left: its goal, and the layer its
+ * breadth-first search stopped at (255: it numbered the whole sea) */
+static tile_t bfsGoal = NO_TILE;
+static uint8_t bfsStop;
 
 void path_prepare_begin(void)
 {
+    bfsGoal = NO_TILE;
     prepDone = guideIdx == mapIdx && guideVar == g_mi.var;
     if (prepDone) return;
     guideIdx = 0xFF;
@@ -856,6 +870,7 @@ static void coarse_bfs(tile_t from, tile_t to, uint8_t comp)
     uint16_t gy = ty(to), gx = (uint16_t)(to - g_rowStart[gy]), states;
     uint16_t sy = ty(from), sx = (uint16_t)(from - g_rowStart[sy]), sc = cell_of(sx, sy);
     uint8_t sPool = pool_at(sc, (uint8_t)sx & 7, (uint8_t)sy & 7);
+    bfsGoal = NO_TILE;
     cGoal = cell_of(gx, gy);
     gPool = pool_at(cGoal, (uint8_t)gx & 7, (uint8_t)gy & 7);
     memset(cDist, 255, cN);
@@ -1167,6 +1182,8 @@ tile_t own_shore_by_sea(uint8_t p, tile_t from, tile_t *water)
     const player_t *pl = &g_pl[p];
     uint8_t comp = g_map[from] & T_COMP, bestD = 255;
     uint16_t x, y, fy, fx, bestM = 0xFFFF;
+    int16_t W = (int16_t)g_W;
+    int x0, x1, y0, y1;
     tile_t best = NO_TILE, near;
     if (IS_LAND(g_map[from]) || !comp || !pl->tiles) return NO_TILE;
     near = nearest_own_shore(p, from, comp);
@@ -1175,13 +1192,49 @@ tile_t own_shore_by_sea(uint8_t p, tile_t from, tile_t *water)
     path_ready();
     if (!cOn) return near;
     coarse_bfs(*water, from, comp);
+    searchTick = g_tick;
+    {
+        /* where that search stopped: 3 layers past the start's */
+        uint16_t sy = ty(*water);
+        uint8_t d = sea_cells((uint16_t)(*water - g_rowStart[sy]), sy);
+        bfsGoal = from;
+        bfsStop = d == 255 ? 255 : d > 250 ? 253 : (uint8_t)(d + 3);
+    }
     fy = ty(from);
     fx = (uint16_t)(from - g_rowStart[fy]);
-    for (y = pl->miny;; y++) {
+    x0 = pl->minx;
+    x1 = pl->maxx;
+    y0 = pl->miny;
+    y1 = pl->maxy;
+    if ((uint24_t)(x1 - x0 + 1) * (uint24_t)(y1 - y0 + 1) >= 4096) {
+        /* a big box: only a coast beside a numbered cell can win (bestD <
+         * 255), so cut it to the numbered cells' box, one tile wider */
+        uint8_t cx, cy, cx0 = 255, cx1 = 0, cy0 = 255, cy1 = 0;
+        uint16_t c = 0;
+        for (cy = 0; cy < cH; cy++)
+            for (cx = 0; cx < cW; cx++, c++) {
+                uint8_t k = cSplit[c];
+                const uint8_t *sd = splitDist[k ? k - 1 : 0];
+                if (k ? (sd[0] & sd[1] & sd[2] & sd[3]) == 255 : cDist[c] == 255) continue;
+                if (cx < cx0) cx0 = cx;
+                if (cx > cx1) cx1 = cx;
+                if (cy < cy0) cy0 = cy;
+                cy1 = cy;
+            }
+        if (cx0 == 255) cx1 = cy1 = 0; /* none (cannot happen: the goal is) */
+        if ((int)cx0 * CS - 1 > x0) x0 = (int)cx0 * CS - 1;
+        if ((int)cx1 * CS + CS < x1) x1 = (int)cx1 * CS + CS;
+        if ((int)cy0 * CS - 1 > y0) y0 = (int)cy0 * CS - 1;
+        if ((int)cy1 * CS + CS < y1) y1 = (int)cy1 * CS + CS;
+    }
+    for (y = (uint16_t)y0; (int)y <= y1; y++) {
         const uint8_t *row = g_map + g_rowStart[y];
-        for (x = pl->minx;; x++) {
+        for (x = (uint16_t)x0; (int)x <= x1; x++) {
             const uint8_t *q = row + x;
-            if (IS_LAND(*q) && (*q & T_OWNER) == p) {
+            /* (our coast on that sea: the test inline first, most tiles fail it) */
+            if (IS_LAND(*q) && (*q & T_OWNER) == p &&
+                ((q[1] & (T_TERR | T_COMP)) == comp || (q[-1] & (T_TERR | T_COMP)) == comp ||
+                 (q[W] & (T_TERR | T_COMP)) == comp || (q[-W] & (T_TERR | T_COMP)) == comp)) {
                 uint8_t i;
                 for (i = 0; i < 4; i++) {
                     uint16_t wx, wy, m;
@@ -1199,15 +1252,56 @@ tile_t own_shore_by_sea(uint8_t p, tile_t from, tile_t *water)
                     *water = (tile_t)(best + g_dirofs[i]);
                 }
             }
-            if (x == pl->maxx) break;
         }
-        if (y == pl->maxy) break;
     }
     if (best == NO_TILE || bestD == 255) {
         *water = water_next_to(near, comp);
         return near;
     }
     return best;
+}
+
+/* distances past s back to unknown; with PATH_STATS, returns the number of
+ * distances below s, plus 0x8000 if one is at s */
+static uint16_t cut_layers(uint8_t *d, uint16_t n, uint8_t s)
+{
+    uint16_t below = 0;
+    for (; n; n--, d++) {
+        if (*d > s) *d = 255;
+#ifdef PATH_STATS
+        else if (*d < s) below++;
+        else below |= 0x8000;
+#endif
+    }
+    return below;
+}
+
+/* A route to the goal own_shore_by_sea() numbered the cells for (a boat,
+ * from the coast it chose) needs no second numbering: a breadth-first search
+ * from the same goal numbers the same (cell, pool)s with the same distances
+ * and parents, only up to another stop layer (from's + 3). When that layer
+ * is not past the first one's, the guide is the first numbering with the
+ * layers past it cleared: the same route, without a second search (about
+ * 50 ms on the calculator). Returns false when it does not apply. */
+static bool guide_reuse(tile_t from, tile_t to)
+{
+    uint16_t y = ty(from), a, b;
+    uint8_t s;
+    if (to != bfsGoal) return false;
+    bfsGoal = NO_TILE;
+    s = sea_cells((uint16_t)(from - g_rowStart[y]), y);
+    if (s > 250 || s + 3 > bfsStop) return false;
+    s += 3;
+    a = cut_layers(cDist, cN, s);
+    b = cut_layers(splitDist[0], (uint16_t)nSplit * 4, s);
+#ifdef PATH_STATS
+    g_pathBfs++; /* as coarse_bfs() counts: the states below s, then one at s */
+    g_pathStates += (a & 0x7FFF) + (b & 0x7FFF) + ((a | b) >> 15);
+#else
+    (void)a;
+    (void)b;
+#endif
+    return true;
 }
 
 /* a short hop is tried with the plain search and a small budget first; long
@@ -1224,7 +1318,7 @@ static bool route(tile_t from, tile_t to, uint8_t slot)
     cUse = false;
     if (mdist(from, to) < SHORT_HOP && search(from, to, slot, SHORT_BUDGET)) return true;
     cUse = cOn;
-    if (cUse) coarse_bfs(from, to, a & T_COMP);
+    if (cUse && !guide_reuse(from, to)) coarse_bfs(from, to, a & T_COMP);
     return search(from, to, slot, LONG_BUDGET);
 }
 
@@ -1256,6 +1350,7 @@ uint8_t path_find(tile_t from, tile_t to)
     }
     if (slot == 0xFF) return 0xFF;
     pathOk[slot] = 0;
+    searchTick = g_tick;
     PROF(12, ok = route(from, to, slot));
 #ifdef PATH_STATS
     g_pathCalls++;

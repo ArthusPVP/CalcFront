@@ -521,6 +521,15 @@ static const char *const keyLabel[M_END + 1][5] = {
     [M_PAUSE] = {"Resume", "Help", "Save", "", "Quit"},
     [M_END] = {"Menu", 0, "", "", ""},
 };
+/* label colours, matching the help pages; 0 = white */
+static const uint8_t keyColor[M_END + 1][5] = {
+    [M_MAIN] = {C_RED, C_CYAN, C_YELLOW, C_ORANGE},
+    [M_NUKE] = {C_ORANGE, C_ORANGE, C_ORANGE},
+    [M_MORE] = {C_CYAN, C_RED, C_RED, C_YELLOW},
+    [M_DIPLO] = {C_CYAN, C_RED, C_YELLOW},
+    [M_REQ] = {C_GREEN, C_RED},
+    [M_SPAWN] = {C_GREEN},
+};
 static const uint8_t keyUnit[M_END + 1][3] = {
     [M_BUILD] = {U_CITY, U_PORT, U_FACTORY},
     [M_BUILD2] = {U_SILO, U_SAM},
@@ -541,7 +550,7 @@ static void draw_keys(void)
         if (menu == M_BUILD && water) u = i == 0 ? U_WARSHIP : (i == 1 ? U_PORT : 0);
         top[i] = keyLabel[menu][i];
         bot[i] = c[i];
-        col[i] = C_WHITE;
+        col[i] = keyColor[menu][i] ? keyColor[menu][i] : C_WHITE;
         c[i][0] = 0;
         if (u) {
             uint32_t cost = unit_cost(HUMAN, u);
@@ -554,6 +563,7 @@ static void draw_keys(void)
         fmt_troops(c[1], send_amount());
         if (water && own_ship_at_cursor() >= 0) {
             top[0] = "Ship";
+            col[0] = C_WHITE;
             strcpy(c[0], "select");
         } else {
             char *p = s_cat(spd, "Atk ");
@@ -582,15 +592,13 @@ static void draw_keys(void)
     }
     case M_DIPLO:
         o = water ? 0 : OWNER_OF(t);
-        top[0] = (o && ALLIED(HUMAN, o)) ? "Betray" : "Ally";
+        top[0] = "Ally";
+        if (o && ALLIED(HUMAN, o)) top[0] = "Betray", col[0] = C_RED;
         top[2] = (o && MASKBIT(me->embargo, o)) ? "Trade" : "Embargo";
         if (!o || o == HUMAN) col[0] = col[1] = col[2] = C_DIM;
         break;
     case M_SHIP:
         strcpy(c[0], "patrol");
-        break;
-    case M_REQ:
-        col[0] = C_GREEN;
         break;
     case M_SPAWN:
         strcpy(c[0], "here");
@@ -641,10 +649,10 @@ static const help_t helpRows[] = {
     {U_SILO, C_WHITE, "Missile silo", "Launches nukes"},
     {U_SAM, C_WHITE, "SAM launcher", "Shoots nukes down"},
 
-    {U_BOAT, C_WHITE, "Boat", "Carries an attack overseas"},
+    {U_BOAT, C_CYAN, "Boat", "Carries an attack overseas"},
     {U_TRADE, C_WHITE, "Trade ship", "Gold for both ports"},
     {U_WARSHIP, C_WHITE, "Warship", "Sinks boats, steals trade.\nOn it, Ship sends it away"},
-    {U_ATOM, C_WHITE, "Nukes", "Atom, Hydrogen, MIRV:\nfire from a missile silo"},
+    {U_ATOM, C_ORANGE, "Nukes", "Atom, Hydrogen, MIRV:\nfire from a missile silo"},
     {0, C_CYAN, "Diplomacy", "More > Diplo: ally, betray,\ntarget, embargo"},
     {0, C_YELLOW, "Info", "More > Info: your nation\nand the leaderboard"},
 };
@@ -1072,9 +1080,9 @@ static void title_backdrop(void)
  * of the live game; the screen lists the mismatches (all must be 0). All the
  * tests together do not fit in RAM next to the game's work area: pick some
  * with -DCF_TESTS=mask (1 attack, 2 map, 4 economy, 8 units, 16 draw); the
- * compiler leaves out the others and their C versions. */
+ * compiler leaves out the others and their C versions; one per build fits. */
 #ifndef CF_TESTS
-#define CF_TESTS 3
+#define CF_TESTS 1
 #endif
 static void self_test(void)
 {
@@ -1152,7 +1160,7 @@ static game_cfg_t cfg = {0, SIZE_NORMAL, DIFF_MEDIUM, 10, 10, 1, 1};
 static const char *const diffNames[] = {"Easy", "Medium", "Hard", "Impossible"};
 static const char *const mulNames[N_MULS] = {"x0.5", "x1", "x1.5", "x2", "x3", "x5"};
 #define SETUP_ROWS 7
-#define SETUP_H 116
+#define SETUP_H 100
 
 /* The Konami code on this screen (up up down down left right left right,
  * then B and A: the APPS and MATH keys) switches pro mode on or off. */
@@ -1176,10 +1184,10 @@ static void setup_draw(uint8_t sel, const char *note)
                                                    "Tribes", "Gold", "Troops"};
     gfx_SetColor(C_PANEL);
     gfx_FillRectangle_NoClip(0, 0, SCR_W, SETUP_H);
-    hud_center("NEW GAME", 3, C_YELLOW);
-    if (proMode) hud_text("PRO", SCR_W - 30, 3, C_CYAN);
+    hud_center("NEW GAME", 2, C_YELLOW);
+    if (proMode) hud_text("PRO", SCR_W - 30, 2, C_CYAN);
     for (i = 0; i < SETUP_ROWS; i++) {
-        int y = 16 + i * 13;
+        int y = 13 + i * 11;
         const char *v = buf;
         hud_text(labels[i], 40, y, i == sel ? C_YELLOW : C_DIM);
         switch (i) {
@@ -1207,9 +1215,9 @@ static void setup_draw(uint8_t sel, const char *note)
         hud_text(v, 154, y, C_WHITE);
     }
     if (note)
-        hud_center(note, 106, C_CYAN);
+        hud_center(note, 90, C_CYAN);
     else
-        hud_text("Y= start  CLEAR back  arrows change", 24, 106, C_DIM);
+        hud_text("Y= start  CLEAR back  arrows change", 24, 90, C_DIM);
 }
 
 static void setup_load_map(void)
@@ -1739,7 +1747,11 @@ static bool play(bool resume)
         if (spawned && menu < M_SPAWN) {
             clock_t now = clock();
             uint8_t n = 0;
-            while ((clock_t)(now - last) >= period / speed && n < speed) {
+            /* catching up: at most `speed` ticks a frame, and none started
+             * after a tenth of a second (slow ticks slow the game down rather
+             * than freeze the screen and the keys) */
+            while ((clock_t)(now - last) >= period / speed && n < speed &&
+                   (clock_t)(clock() - now) < period) {
                 game_tick();
 #ifdef CF_SELFTEST
                 if (g_tick == 500) self_test();

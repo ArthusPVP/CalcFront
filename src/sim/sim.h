@@ -10,6 +10,7 @@
 #ifdef HOST
 typedef uint32_t uint24_t;
 #endif
+#define FITS24(v) (((const uint8_t *)&(v))[3] == 0) /* a uint32_t below 2^24 (little endian) */
 
 /* ---------------------------------------------------------------- map --- */
 /* One byte per tile, row stride = map width (g_W, at least 128).
@@ -388,6 +389,7 @@ void path_prepare_begin(void);    /* start it (keeps the last one for the same m
 bool path_prepare_step(void);     /* one more row of cells; true when done */
 void path_ready(void);            /* finish it */
 uint8_t path_find(tile_t from, tile_t to);   /* shared, cached; 0xFF on failure */
+bool path_busy(void); /* a sea route was searched this tick: wait for the next (each is up to 0.3 s) */
 void path_release(uint8_t slot);
 void path_reset(void);
 int8_t path_step(uint8_t slot, uint16_t idx); /* dir 0-3, or -1 at the end */
