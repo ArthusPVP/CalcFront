@@ -77,6 +77,7 @@ static void save_roundtrip(void)
     static player_t pl0[MAXP];
     static unit_t un0[MAX_UNITS];
     static attack_t at0[MAX_ATTACKS];
+    game_stats_t stats0;
     unsigned i, n = (unsigned)g_W * g_H;
     uint24_t tick0 = g_tick;
     savelen = savepos = 0;
@@ -88,16 +89,19 @@ static void save_roundtrip(void)
     memcpy(pl0, g_pl, sizeof pl0);
     memcpy(un0, g_un, sizeof un0);
     memcpy(at0, g_at, sizeof at0);
+    stats0 = g_stats;
     /* wreck the state, as a fresh start would */
     memset(g_pl, 0xA5, sizeof g_pl);
     memset(g_un, 0x5A, sizeof g_un);
     memset(g_at, 0x33, sizeof g_at);
+    memset(&g_stats, 0xCC, sizeof g_stats);
     if (!game_load(0)) {
         printf("!! load failed\n");
         exit(1);
     }
-    if (memcmp(map0, g_map, n) || memcmp(pl0, g_pl, sizeof pl0) || g_tick != tick0) {
-        printf("!! map, players or tick differ after loading\n");
+    if (memcmp(map0, g_map, n) || memcmp(pl0, g_pl, sizeof pl0) || g_tick != tick0 ||
+        memcmp(&stats0, &g_stats, sizeof stats0)) {
+        printf("!! map, players, tick or statistics differ after loading\n");
         exit(1);
     }
     for (i = 0; i < MAX_UNITS; i++) {

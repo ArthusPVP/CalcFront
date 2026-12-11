@@ -218,6 +218,7 @@ bool launch_boat(uint8_t p, tile_t target, uint32_t troops)
     u->timer = ship_delay();
     pl->troops -= troops;
     pl->boats++;
+    if (p == HUMAN) g_stats.troopsSent += troops;
     return true;
 }
 
@@ -384,11 +385,11 @@ void trade_tick(unit_t *u)
     g = gold_mul(trade_gold(u->dist));
     del_unit(u);
     if (captured) {
-        if (g_pl[u->owner].alive) g_pl[u->owner].gold += g;
+        if (g_pl[u->owner].alive) player_gold_add(u->owner, g);
         return;
     }
-    if (g_pl[a].alive) g_pl[a].gold += g;
-    if (g_pl[b].alive) g_pl[b].gold += g;
+    if (g_pl[a].alive) player_gold_add(a, g);
+    if (g_pl[b].alive) player_gold_add(b, g);
 }
 
 /* ----------------------------------------------------------- warships --- */

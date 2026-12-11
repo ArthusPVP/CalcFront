@@ -221,6 +221,21 @@ _conquer:
 	or	a, a
 	sbc	hl, de
 	call	.Lc_nb
+	ld	a, (ix + 9)
+	cp	a, 1
+	jr	nz, .Lc_stat_done
+	ld	hl, _g_stats + 16
+	inc	(hl)
+	jr	nz, .Lc_stat_done
+	inc	hl
+	inc	(hl)
+	jr	nz, .Lc_stat_done
+	inc	hl
+	inc	(hl)
+	jr	nz, .Lc_stat_done
+	inc	hl
+	inc	(hl)
+.Lc_stat_done:
 	ld	hl, (ix + 6)
 	push	hl
 	call	_ui_dirty

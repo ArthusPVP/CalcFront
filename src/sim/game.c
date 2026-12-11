@@ -9,6 +9,9 @@ uint8_t g_S, g_L16;
 uint16_t g_landLeft;
 uint8_t g_winner;
 uint8_t g_mirvs;
+game_stats_t g_stats;
+_Static_assert(offsetof(game_stats_t, tilesTaken) == 16,
+               "game_stats_t offsets used by src/asm/mapconq.s");
 
 const uint16_t g_mulQ8[N_MULS] = {128, 256, 384, 512, 768, 1280};
 
@@ -133,6 +136,12 @@ void sub_troops(uint8_t p, uint32_t n)
     pl->troops = pl->troops > n ? pl->troops - n : 0;
 }
 
+void player_gold_add(uint8_t p, uint32_t amount)
+{
+    g_pl[p].gold += amount;
+    if (p == HUMAN) g_stats.goldEarned += amount;
+}
+
 /* Share of the land in 0.01%. g_landLeft counts land tiles only (water and
  * lakes never), minus fallout, like OpenFront's win check. Instead of a
  * 32-bit division per call, a 16.16 reciprocal is kept and refreshed only
@@ -196,6 +205,7 @@ void game_new(const game_cfg_t *cfg, uint32_t seed)
     g_tick = 0;
     g_winner = 0;
     g_mirvs = 0;
+    memset(&g_stats, 0, sizeof g_stats);
     g_landLeft = g_mi.land;
     path_prepare_begin(); /* built while the player picks a start (or on first use) */
     coast_rebuild(false);
@@ -302,7 +312,7 @@ void kill_player(uint8_t p, uint8_t killer)
     uint8_t i;
     if (!pl->alive) return;
     pl->alive = 0;
-    if (killer && g_pl[killer].alive) g_pl[killer].gold += pl->gold;
+    if (killer && g_pl[killer].alive) player_gold_add(killer, pl->gold);
     pl->gold = 0;
     pl->troops = 0;
     pl->growth = 0;
@@ -372,8 +382,10 @@ void game_tick(void)
     g_tick++;
     for (p = 1; p <= g_nplayers; p++, pl++)
         if (pl->alive) {
+            uint32_t gold = p == HUMAN ? pl->gold : 0;
             if ((((uint8_t)g_tick + p) & 15) == 0) econ_slow(pl);
             econ_grow(pl);
+            if (p == HUMAN) g_stats.goldEarned += pl->gold - gold;
         }
     PERF_ADD(0);
     attack_tick();

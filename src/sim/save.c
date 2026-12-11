@@ -10,7 +10,8 @@
 #include <stddef.h>
 #include "sim.h"
 
-static const char magic[4] = {'C', 'F', 'G', '1'};
+static const char magic1[4] = {'C', 'F', 'G', '1'};
+static const char magic2[4] = {'C', 'F', 'G', '2'};
 
 typedef struct {
     game_cfg_t cfg;
@@ -18,7 +19,19 @@ typedef struct {
     uint16_t w, h, land, landLeft;
     uint8_t S, L16, winner, mirvs, nplayers, unHi, nAtk;
     uint8_t rng[4];
+} core_v1_t;
+
+typedef struct {
+    game_cfg_t cfg;
+    uint32_t tick;
+    uint16_t w, h, land, landLeft;
+    uint8_t S, L16, winner, mirvs, nplayers, unHi, nAtk;
+    uint8_t rng[4];
+    uint8_t pad;
+    game_stats_t stats;
 } core_t;
+
+_Static_assert(offsetof(core_t, stats) == sizeof(core_v1_t), "CFG1 core prefix");
 
 #define ATK_LEN offsetof(attack_t, ring)
 
@@ -75,9 +88,10 @@ bool game_save(void)
     c.mirvs = g_mirvs;
     c.nplayers = g_nplayers;
     c.unHi = g_unHi;
+    c.stats = g_stats;
     for (i = 0; i < MAX_ATTACKS; i++) c.nAtk += g_at[i].active ? 1 : 0;
     rnd_get(c.rng);
-    if (!plat_save_write(magic, 4) || !plat_save_write(&c, sizeof c)) return false;
+    if (!plat_save_write(magic2, 4) || !plat_save_write(&c, sizeof c)) return false;
     for (i = 1; i <= g_nplayers; i++)
         if (!plat_save_write(&g_pl[i], PLAYER_BYTES)) return false;
     for (i = 0; i < MAX_ATTACKS; i++)
@@ -107,7 +121,7 @@ bool game_save(void)
         if (!plat_save_write(blk, (uint16_t)(bn + 1))) return false;
     }
     blk[0] = 0;
-    return plat_save_write(blk, 1) && plat_save_write(magic, 4);
+    return plat_save_write(blk, 1) && plat_save_write(magic2, 4);
 }
 
 /* next byte of the tile stream, -1 at the end or on a read error */
@@ -124,12 +138,24 @@ static int16_t get(void)
 bool game_load(uint8_t mapIdx)
 {
     core_t c;
+    core_v1_t old;
     char m[4];
     uint8_t i;
     uint16_t t, run = 0, total;
     int16_t v = 0;
+    const char *endMagic;
 
-    if (!plat_save_read(m, 4) || memcmp(m, magic, 4) || !plat_save_read(&c, sizeof c)) return false;
+    if (!plat_save_read(m, 4)) return false;
+    if (!memcmp(m, magic2, 4)) {
+        endMagic = magic2;
+        if (!plat_save_read(&c, sizeof c)) return false;
+    } else if (!memcmp(m, magic1, 4)) {
+        endMagic = magic1;
+        if (!plat_save_read(&old, sizeof old)) return false;
+        memset(&c, 0, sizeof c);
+        memcpy(&c, &old, sizeof old);
+    } else
+        return false;
     if (!c.nplayers || c.nplayers >= MAXP || c.unHi > MAX_UNITS || c.nAtk > MAX_ATTACKS) return false;
     if (!map_load_tiles(mapIdx, c.cfg.size)) return false;
     if (g_W != c.w || g_H != c.h || g_mi.land != c.land) return false; /* not the same map */
@@ -143,6 +169,7 @@ bool game_load(uint8_t mapIdx)
     g_L16 = c.L16;
     g_winner = c.winner;
     g_mirvs = c.mirvs;
+    g_stats = c.stats;
     g_nplayers = c.nplayers;
     rnd_set(c.rng);
 
@@ -191,7 +218,7 @@ bool game_load(uint8_t mapIdx)
         run--;
     }
     if (run || bpos != bn || !plat_save_read(blk, 1) || blk[0] || !plat_save_read(m, 4) ||
-        memcmp(m, magic, 4))
+        memcmp(m, endMagic, 4))
         return false;
 
     path_reset();

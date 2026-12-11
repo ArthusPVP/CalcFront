@@ -301,8 +301,8 @@ void train_tick(unit_t *u)
     st = &g_un[k];
     if (trade_stop(st, u->owner)) {
         uint32_t g = train_gold(u->owner, st->owner, u->dist);
-        g_pl[u->owner].gold += g;
-        if (st->owner != u->owner) g_pl[st->owner].gold += g;
+        player_gold_add(u->owner, g);
+        if (st->owner != u->owner) player_gold_add(st->owner, g);
         u->dist++;
     }
     if (u->tgt == u->dst) {

@@ -193,6 +193,16 @@ extern uint16_t g_landLeft; /* land tiles that are not fallout */
 extern uint8_t g_winner; /* 0 while running */
 extern uint8_t g_mirvs;
 
+typedef struct {
+    uint32_t goldEarned;
+    uint32_t troopsSent;
+    uint32_t buildingsPlaced;
+    uint32_t missilesSent;
+    uint32_t tilesTaken;
+} game_stats_t;
+
+extern game_stats_t g_stats;
+
 extern const uint32_t g_bits[32];
 #define BIT(p) (g_bits[p])
 /* bit b of a 32-bit player mask, read as one byte: a variable 32-bit shift
@@ -408,6 +418,7 @@ bool can_spawn_at(tile_t t);
 void game_tick(void);
 uint8_t add_player(uint8_t type, const char *name);
 void kill_player(uint8_t p, uint8_t killer);
+void player_gold_add(uint8_t p, uint32_t amount);
 void add_troops(uint8_t p, uint32_t n);
 void sub_troops(uint8_t p, uint32_t n);
 uint16_t land_pct10(uint8_t p);  /* share of the land in 0.1% */

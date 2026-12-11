@@ -139,6 +139,23 @@ static uint8_t wait_key(void)
 static char mapNames[MAX_MAPS][9];
 static uint8_t nMaps;
 
+typedef struct {
+    char name[MAP_NAME_LEN];
+    uint16_t games;
+} career_map_t;
+
+typedef struct {
+    char magic[4];
+    uint32_t ticksPlayed, gamesPlayed, gamesWon, gamesLost;
+    uint32_t buildingsPlaced, goldEarned, troopsSent, missilesSent, tilesTaken;
+    career_map_t maps[MAX_MAPS];
+} career_stats_t;
+
+#define CAREER_VAR "CFSTAT"
+static career_stats_t careerStats;
+static bool careerStorageBad, careerSaveFailed;
+static bool careerGameRecorded, currentGameSaved;
+
 static void find_maps(void)
 {
     void *vat = NULL;
@@ -154,6 +171,77 @@ static void find_maps(void)
         }
         nMaps++;
     }
+}
+
+static void career_load(void)
+{
+    uint8_t h = ti_Open(CAREER_VAR, "r");
+    if (!h) return;
+    if (ti_GetSize(h) != sizeof careerStats ||
+        ti_Read(&careerStats, sizeof careerStats, 1, h) != 1 ||
+        memcmp(careerStats.magic, "CFST", 4)) {
+        memset(&careerStats, 0, sizeof careerStats);
+        careerStorageBad = true;
+    }
+    ti_Close(h);
+}
+
+static bool career_save(void)
+{
+    uint8_t h;
+    bool ok;
+    if (careerStorageBad) return false;
+    memcpy(careerStats.magic, "CFST", 4);
+    h = ti_Open(CAREER_VAR, "w");
+    if (!h) {
+        scratch_fix();
+        return false;
+    }
+    ok = ti_Write(&careerStats, sizeof careerStats, 1, h) == 1;
+    ti_Close(h);
+    scratch_fix();
+    return ok;
+}
+
+static void stat_add(uint32_t *value, uint32_t amount)
+{
+    *value = UINT32_MAX - *value < amount ? UINT32_MAX : *value + amount;
+}
+
+static void career_record_game(bool won, bool lost)
+{
+    uint8_t i, slot = MAX_MAPS;
+    if (careerStats.gamesPlayed != UINT32_MAX) careerStats.gamesPlayed++;
+    if (won && careerStats.gamesWon != UINT32_MAX) careerStats.gamesWon++;
+    if (lost && careerStats.gamesLost != UINT32_MAX) careerStats.gamesLost++;
+    stat_add(&careerStats.ticksPlayed, g_tick);
+    stat_add(&careerStats.buildingsPlaced, g_stats.buildingsPlaced);
+    stat_add(&careerStats.goldEarned, g_stats.goldEarned);
+    stat_add(&careerStats.troopsSent, g_stats.troopsSent);
+    stat_add(&careerStats.missilesSent, g_stats.missilesSent);
+    stat_add(&careerStats.tilesTaken, g_stats.tilesTaken);
+
+    for (i = 0; i < MAX_MAPS; i++) {
+        if (careerStats.maps[i].games && !strcmp(careerStats.maps[i].name, g_mi.name)) {
+            slot = i;
+            break;
+        }
+        if (!careerStats.maps[i].games && slot == MAX_MAPS) slot = i;
+    }
+    if (slot < MAX_MAPS) {
+        career_map_t *map = &careerStats.maps[slot];
+        memset(map->name, 0, sizeof map->name);
+        strncpy(map->name, g_mi.name, sizeof map->name - 1);
+        if (map->games != UINT16_MAX) map->games++;
+    }
+    careerSaveFailed = !career_save();
+}
+
+static void record_current_game(bool won, bool lost)
+{
+    if (careerGameRecorded) return;
+    careerGameRecorded = true;
+    career_record_game(won, lost);
 }
 
 const uint8_t *plat_map_open(uint8_t idx, uint16_t *size)
@@ -190,6 +278,7 @@ static clock_t reqUntil;
 
 enum { M_MAIN, M_BUILD, M_BUILD2, M_NUKE, M_MORE, M_DIPLO, M_SHIP, M_REQ, M_SPAWN, M_PAUSE, M_END };
 static uint8_t menu, menuBack;
+static uint8_t nukeBack;
 #ifndef CF_PERF
 #define PROF_BOOT(i, stmt) stmt
 #endif
@@ -509,11 +598,11 @@ static uint32_t send_amount(void)
  * for its price. In normal mode a key is greyed out when you cannot pay for
  * it; pro mode also prints prices and troop counts under the labels. */
 static const char *const keyLabel[M_END + 1][5] = {
-    [M_MAIN] = {0, "Boat", "Build", "Nuke", "More"},
+    [M_MAIN] = {0, "Boat", "Build", "Stats", "More"},
     [M_BUILD] = {"City", "Port", "Factory", "Defense", "More"},
     [M_BUILD2] = {"Silo", "SAM", "", "", "Back"},
     [M_NUKE] = {"Atom", "Hydro", "MIRV", "", "Back"},
-    [M_MORE] = {"Diplo", "Atk -", "Atk +", "Info", 0},
+    [M_MORE] = {"Diplo", "Atk -", "Atk +", "Nuke", 0},
     [M_DIPLO] = {0, "Target", 0, "Retreat", "Back"},
     [M_SHIP] = {"Go here", "", "", "", "Done"},
     [M_REQ] = {"Accept", "Refuse", "", "", ""},
@@ -523,9 +612,9 @@ static const char *const keyLabel[M_END + 1][5] = {
 };
 /* label colours, matching the help pages; 0 = white */
 static const uint8_t keyColor[M_END + 1][5] = {
-    [M_MAIN] = {C_RED, C_CYAN, C_YELLOW, C_ORANGE},
+    [M_MAIN] = {C_RED, C_CYAN, C_YELLOW, C_YELLOW},
     [M_NUKE] = {C_ORANGE, C_ORANGE, C_ORANGE},
-    [M_MORE] = {C_CYAN, C_RED, C_RED, C_YELLOW},
+    [M_MORE] = {C_CYAN, C_RED, C_RED, C_ORANGE},
     [M_DIPLO] = {C_CYAN, C_RED, C_YELLOW},
     [M_REQ] = {C_GREEN, C_RED},
     [M_SPAWN] = {C_GREEN},
@@ -654,7 +743,7 @@ static const help_t helpRows[] = {
     {U_WARSHIP, C_WHITE, "Warship", "Sinks boats, steals trade.\nOn it, Ship sends it away"},
     {U_ATOM, C_ORANGE, "Nukes", "Atom, Hydrogen, MIRV:\nfire from a missile silo"},
     {0, C_CYAN, "Diplomacy", "More > Diplo: ally, betray,\ntarget, embargo"},
-    {0, C_YELLOW, "Info", "More > Info: your nation\nand the leaderboard"},
+    {0, C_YELLOW, "Stats", "Trace: career and game\nstats, your nation and ranks"},
 };
 
 static void help_screen(void)
@@ -859,25 +948,84 @@ static void ranks_page(void)
     hud_center(buf, 34 + 13 * 13 + 2, C_DIM);
 }
 
-/* More > Info: your nation, then the leaderboard */
-static void info_screen(void)
+static void career_page(void)
 {
-    static const char *const keys[5] = {"You", "Ranks", "", "", "Back"};
-    uint8_t page = 0, k, col[5] = {C_WHITE, C_WHITE, C_WHITE, C_WHITE, C_WHITE};
+    const career_map_t *most = 0;
+    char buf[64];
+    uint8_t i;
+    for (i = 0; i < MAX_MAPS; i++)
+        if (careerStats.maps[i].games && (!most || careerStats.maps[i].games > most->games))
+            most = &careerStats.maps[i];
+    hud_panel();
+    hud_center("CAREER STATS", 6, C_YELLOW);
+    rowY = 24;
+    s_fmt(buf, "%n played, %n won, %n lost", careerStats.gamesPlayed, careerStats.gamesWon,
+          careerStats.gamesLost);
+    row("Games", buf, C_WHITE);
+    s_time(buf, careerStats.ticksPlayed / 10);
+    row("Time played", buf, C_WHITE);
+    if (most)
+        s_fmt(buf, "%s (%n)", most->name, (uint32_t)most->games);
+    else
+        strcpy(buf, "-");
+    row("Most played map", buf, C_CYAN);
+    fmt_num(buf, careerStats.buildingsPlaced);
+    row("Buildings placed", buf, C_WHITE);
+    s_fmt(buf, "$%n", careerStats.goldEarned);
+    row("Gold earned", buf, C_YELLOW);
+    fmt_num(buf, careerStats.troopsSent);
+    row("Soldiers sent", buf, C_ORANGE);
+    fmt_num(buf, careerStats.missilesSent);
+    row("Missiles sent", buf, C_RED);
+    fmt_num(buf, careerStats.tilesTaken);
+    row("Tiles taken", buf, C_GREEN);
+    if (careerStorageBad)
+        hud_center("Career record unreadable; not overwritten", 212, C_RED);
+    else if (careerSaveFailed)
+        hud_center("Career record could not be saved", 212, C_RED);
+}
+
+static void game_stats_page(void)
+{
+    char buf[64];
+    hud_panel();
+    hud_center("THIS GAME", 6, C_YELLOW);
+    rowY = 24;
+    row("Map", g_mi.name, C_CYAN);
+    s_time(buf, (uint32_t)(g_tick / 10));
+    row("Time played", buf, C_WHITE);
+    fmt_num(buf, g_stats.buildingsPlaced);
+    row("Buildings placed", buf, C_WHITE);
+    s_fmt(buf, "$%n", g_stats.goldEarned);
+    row("Gold earned", buf, C_YELLOW);
+    fmt_num(buf, g_stats.troopsSent);
+    row("Soldiers sent", buf, C_ORANGE);
+    fmt_num(buf, g_stats.missilesSent);
+    row("Missiles sent", buf, C_RED);
+    fmt_num(buf, g_stats.tilesTaken);
+    row("Tiles taken", buf, C_GREEN);
+}
+
+/* Trace > Stats: career totals, this game, your nation and the leaderboard */
+static void stats_screen(void)
+{
+    static const char *const keys[5] = {"Career", "Game", "You", "Ranks", "Back"};
+    uint8_t page = 0, k, i, col[5];
     for (;;) {
-        if (page)
-            ranks_page();
-        else
-            you_page();
-        col[0] = page ? C_DIM : C_YELLOW;
-        col[1] = page ? C_YELLOW : C_DIM;
+        if (page == 0) career_page();
+        else if (page == 1) game_stats_page();
+        else if (page == 2) you_page();
+        else ranks_page();
+        for (i = 0; i < 5; i++) col[i] = i == page ? C_YELLOW : C_WHITE;
         hud_keys(keys, 0, col);
         k = wait_key();
-        if (k == K_F1 || k == K_LEFT)
-            page = 0;
-        else if (k == K_F2 || k == K_RIGHT)
-            page = 1;
-        else if (k == K_CLEAR || k == K_F5 || k == K_ENTER)
+        if (k >= K_F1 && k <= K_F4)
+            page = (uint8_t)(k - K_F1);
+        else if (k == K_LEFT)
+            page = (uint8_t)((page + 3) & 3);
+        else if (k == K_RIGHT || k == K_ENTER)
+            page = (uint8_t)((page + 1) & 3);
+        else if (k == K_CLEAR || k == K_F5)
             break;
     }
 }
@@ -1429,7 +1577,14 @@ static void softkey(uint8_t k)
         }
         if (k == 1) act_attack(true);
         if (k == 2) set_menu(M_BUILD);
-        if (k == 3) set_menu(M_NUKE);
+        if (k == 3) {
+            stats_screen();
+            gfx_FillScreen(C_BLACK);
+            r_request_full();
+            hud_invalidate();
+            hud_top();
+            infoDirty = keysDirty = true;
+        }
         if (k == 4) set_menu(M_MORE);
         break;
     case M_BUILD:
@@ -1470,7 +1625,7 @@ static void softkey(uint8_t k)
         break;
     case M_NUKE:
         if (k == 4)
-            set_menu(M_MAIN);
+            set_menu(nukeBack);
         else if (k < 3 && launch_nuke(HUMAN, U_ATOM + k, t))
             msg("Missile launched!", C_RED);
         break;
@@ -1479,12 +1634,8 @@ static void softkey(uint8_t k)
         if (k == 1 && me->ratio > 10) me->ratio -= 10;
         if (k == 2 && me->ratio < 100) me->ratio += 10;
         if (k == 3) {
-            info_screen();
-            gfx_FillScreen(C_BLACK);
-            r_request_full();
-            hud_invalidate();
-            hud_top();
-            infoDirty = keysDirty = true;
+            nukeBack = M_MORE;
+            set_menu(M_NUKE);
         }
         if (k == 4) speed = speed == 4 ? 1 : speed * 2;
         keysDirty = true;
@@ -1534,8 +1685,10 @@ static void act_save(void)
     pause_banner("Saving...");
     if (!save_game())
         pause_banner("Not enough memory to save");
-    else
+    else {
+        currentGameSaved = true;
         pause_banner(svInRam ? "Saved (in RAM: archive full)" : "Game saved");
+    }
 }
 
 /* returns true to go back to the title screen, false to quit; with resume,
@@ -1547,6 +1700,8 @@ static bool play(bool resume)
     bool spawned = resume, ended = false, moved;
     const clock_t period = CLOCKS_PER_SEC / 10;
 
+    careerGameRecorded = false;
+    currentGameSaved = resume;
     if (!resume) {
 #ifdef CF_PERF
         PROF_BOOT(2, game_new(&cfg, 0xC0FFEEUL));
@@ -1712,9 +1867,15 @@ static bool play(bool resume)
                     infoDirty = keysDirty = true;
                 }
                 if (i == 2) act_save();
-                if (i == 4) return true;
+                if (i == 4) {
+                    if (spawned && !currentGameSaved) record_current_game(false, false);
+                    return true;
+                }
             } else if (menu == M_END) {
-                if (i == 0) return true;
+                if (i == 0) {
+                    record_current_game(g_winner == HUMAN, g_winner != HUMAN);
+                    return true;
+                }
                 if (i == 1 && !spectate) {
                     spectate = true;
                     set_menu(M_MAIN);
@@ -1733,13 +1894,18 @@ static bool play(bool resume)
                 set_menu(M_PAUSE);
                 r_frame();
                 pause_banner("");
-            } else if (menu == M_SPAWN || menu == M_END)
+            } else if (menu == M_SPAWN)
                 return true;
-            else if (menu == M_PAUSE) {
+            else if (menu == M_END) {
+                record_current_game(g_winner == HUMAN, g_winner != HUMAN);
+                return true;
+            } else if (menu == M_PAUSE) {
                 set_menu(M_MAIN);
                 last = clock();
                 r_request_full();
-            } else if (menu != M_REQ)
+            } else if (menu == M_NUKE)
+                set_menu(nukeBack);
+            else if (menu != M_REQ)
                 set_menu(M_MAIN);
         }
 
@@ -1823,10 +1989,12 @@ static bool play(bool resume)
                 set_menu(M_MAIN);
             if (!ended && !spectate && !g_pl[HUMAN].alive) {
                 ended = true;
+                record_current_game(false, true);
                 set_menu(M_END);
                 r_frame();
                 banner("DEFEAT", "Your nation has fallen", C_RED);
             } else if (g_winner && menu != M_END) {
+                record_current_game(g_winner == HUMAN, g_winner != HUMAN);
                 spectate = true;
                 set_menu(M_END);
                 r_frame();
@@ -1887,6 +2055,7 @@ int main(void)
         return 0;
     }
     find_maps();
+    career_load();
     settings_load();
     for (;;) {
         uint8_t t = title_screen();

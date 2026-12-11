@@ -13,7 +13,7 @@ Ideas for future work, roughly by priority. Contributions on any of them are wel
 - [ ] **AI nukes and SAMs.** Nations rarely save enough gold for silos; make the
   economy-to-weapons path work on Medium and above.
 - [x] **Faster scrolling** Scroll the screen by copying video memory instead of redrawing it all.
-- [ ] **Clearer feedback.** *More > Info* now lists incoming attacks and alliance
+- [ ] **Clearer feedback.** *Stats > You* now lists incoming attacks and alliance
   timers; still missing: the gold earned by trade and trains, and an alert on
   the map when a boat is heading for your coast.
 - [x] **Tiny but impactful improvements** Fix attack boats not finding a way to a location

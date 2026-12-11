@@ -260,7 +260,9 @@ bool attack_start(uint8_t att, uint8_t def, uint32_t troops, bool removeFromOwne
         if (!found) return false;
     }
     if (removeFromOwner) pl->troops -= troops;
-    return attack_open(a, same, att, def, troops, 1);
+    if (!attack_open(a, same, att, def, troops, 1)) return false;
+    if (att == HUMAN) g_stats.troopsSent += troops;
+    return true;
 }
 
 /* The common end of attack_start and attack_start_at: cancel against the
@@ -337,7 +339,8 @@ bool attack_start_at(uint8_t att, uint8_t def, uint32_t troops, tile_t land)
         if (IS_LAND(b) && (b & T_OWNER) == def) a->ring[a->count++] = n;
     }
     if (!a->count) return false;
-    return attack_open(a, 0, att, def, troops, 2);
+    if (!attack_open(a, 0, att, def, troops, 2)) return false;
+    return true;
 }
 
 void attack_retreat(uint8_t att, uint8_t def)

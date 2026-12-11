@@ -54,7 +54,8 @@ alliances (and break them), and launch nukes, against up to 30 computer players.
   - **alliances** (5 minutes), alliance requests, betrayal, targets, embargoes;
   - win by owning 80% of the land.
 - **Save and resume**: save from the pause menu, continue from the title screen.
-- **A clean screen** with only what you need, more in *More > Info*, and a hidden
+- **A clean screen** with only what you need, career stats on `trace` and game
+  details in its Stats pages, plus a hidden
   **pro mode** that shows every number (see [Pro mode](#pro-mode)).
 - **Optimised for the eZ80**: runs at OpenFront's full 10 ticks per second in
   CEmu, even on Large maps with 30 players and 80+ units on screen (see
@@ -108,11 +109,11 @@ around half of it.
 
 | Menu | `y=` | `window` | `zoom` | `trace` | `graph` |
 |---|---|---|---|---|---|
-| Main | Attack (shows the ratio and the troops sent); **Ship** when the cursor is on your warship | Boat (attack across the sea) | Build | Nuke | More |
+| Main | Attack (shows the ratio and the troops sent); **Ship** when the cursor is on your warship | Boat (attack across the sea) | Build | Stats | More |
 | Build (on land) | City | Port (snaps to your nearest coast within 8 tiles) | Factory | Defense post | More: Silo, SAM |
 | Build (on water) | Warship | Port (on your nearest coast) | | | Back |
 | Nuke | Atom bomb | Hydrogen bomb | MIRV | | Back |
-| More | Diplomacy | Attack ratio −10% | Attack ratio +10% | Info (your stats, leaderboard) | Game speed |
+| More | Diplomacy | Attack ratio −10% | Attack ratio +10% | Nuke | Game speed |
 | Diplomacy | Ally / Betray | Target | Embargo / Trade | Retreat | Back |
 | Warship selected | Go here (patrol) | | | | Done |
 | Alliance request | Accept | Refuse | | | |
@@ -139,9 +140,11 @@ resume. There is one save slot; saving again replaces it.
 `[████ 4.53K / 12.1K ████]  $5.50K  12.3%`: your troops (blue: at home,
 orange: out attacking) against your cap, your gold and your share of the land
 (land tiles only, never water). Like OpenFront, troop numbers are shown
-divided by 10. *More > Info* shows the rest: growth per second, troops out,
-rank, buildings, warships, alliances with the time they have left, who attacks
-you, embargoes and the game time.
+divided by 10. *Trace > Stats* shows career totals and this game's time,
+buildings, gold earned, soldiers sent, missiles sent and tiles taken; the other
+pages show your nation and the leaderboard. Career totals are stored in a
+small `CFSTAT` AppVar and updated when a game ends or is abandoned without
+saving it to continue later.
 
 ### Pro mode
 

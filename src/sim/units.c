@@ -336,6 +336,7 @@ bool build(uint8_t p, uint8_t type, tile_t t)
     g_unChanged = 1;
     cntTab[type][p] += !up;
     lvTab[type][p]++;
+    if (p == HUMAN && !up && IS_STRUCT(type)) g_stats.buildingsPlaced++;
     return true;
 }
 
@@ -417,6 +418,7 @@ bool launch_nuke(uint8_t p, uint8_t type, tile_t target)
     u->timer2 = d;
     silo->timer = 75;
     if (type == U_MIRV) g_mirvs++;
+    if (p == HUMAN) g_stats.missilesSent++;
     victim = IS_LAND(g_map[target]) ? OWNER_OF(target) : 0;
     u->aux = victim;
     if (victim && victim != p) {

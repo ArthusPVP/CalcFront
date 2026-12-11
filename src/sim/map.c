@@ -200,6 +200,7 @@ void conquer_c(tile_t t, uint8_t p)
     uint16_t x, y;
     player_t *pl = &g_pl[p];
     if (old == p || !IS_LAND(b)) return;
+    if (p == HUMAN) g_stats.tilesTaken++;
     g_mapClean = false;
     if (old) g_pl[old].tiles--;
     if (b & T_FALL) g_landLeft++;

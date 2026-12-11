@@ -31,6 +31,7 @@ player) and `plat_map_*` (load map files).
 | Railway bitmap + route-search scratch (`sim_mem_t`) | temporary `CFTMP` AppVar in user RAM | 20 KB |
 | Everything else (players, attacks, units, caches, coarse route guide) | static RAM (BSS) | ~47 KB |
 | Saved game | AppVars `CFSAVE0`, `CFSAVE1`... (8 KB each, archived when possible) | ~10 KB |
+| Career stats | AppVar `CFSTAT` | ~400 B |
 | Pro mode setting | AppVar `CFSET` | 1 B |
 | Program code | user RAM, decompressed at launch | ~104 KB |
 
@@ -65,7 +66,7 @@ needed → AI → diplomacy every 16 ticks → win check every 32 ticks.
 
 | File | Role |
 |---|---|
-| `main.c` | Key scanning with real-time auto-repeat, the title, help, setup (with the Konami code for pro mode), info (your nation, leaderboard) and pause screens, the five action keys and their menus, player actions (attack, boat, build, nuke, diplomacy, warship orders), event messages (only what needs attention: no trade income, finished buildings or captured trade ships), map discovery (`ti_Detect` on the `CFM2` signature), the scratch AppVar, saved games split over 8 KB AppVars, and the game loop: run the ticks that are due, then draw. |
+| `main.c` | Key scanning with real-time auto-repeat, the title, help, setup (with the Konami code for pro mode), career/game stats and info pages, pause screens, the five action keys and their menus, player actions (attack, boat, build, nuke, diplomacy, warship orders), event messages (only what needs attention: no trade income, finished buildings or captured trade ships), map discovery (`ti_Detect` on the `CFM2` signature), the scratch AppVar, saved games split over 8 KB AppVars, and the game loop: run the ticks that are due, then draw. |
 | `ce/render.c` | Draws the map straight into video memory. When the camera moves by less than a screen, the picture already drawn slides by a block copy and only the strips that came into view are painted; a full redraw happens on zoom changes and big jumps. Otherwise each frame repaints only tiles that changed, the area under sprites that moved, and sprites or buildings that a 16×16 dirty-cell grid says were painted over. Sprites are pre-built masks (ships: x for boats, dot for trade, + for warships); at zoom 1 trade ships are 2x2 dots and trains are skipped. Also the cursor, nuke rings, explosion rings and the setup preview. |
 | `ce/hud.c` | Number formatting (troops shown /10 like OpenFront, percentages, times), the screen layout for normal and pro mode, the status bar, the info line and the action-key bar. Each part remembers what it shows and is redrawn only when that changes. |
 | `ce/ui.h` | Palette indices, screen layout, renderer and HUD declarations. |
@@ -126,10 +127,15 @@ body as tiles change hands, so finding the seas a player can sail needs no scan.
 | `.github/workflows/build.yml` | Builds, packages and publishes `CalcFront.zip`. |
 
 **Save (`CFSAVEn`):** the front end's header (`CFS1`, map AppVar name, zoom,
-speed, cursor), then `save.c`'s stream (`CFG1`, core values, players, active
-attacks without their front sample, units, run-length coded land tiles,
-`CFG1`). A part is archived only if that needs no garbage collect: the OS
-would ask about it on a 16-bit screen and wipe the map in video memory.
+speed, cursor), then `save.c`'s stream (`CFG2`, core values including match
+stats, players, active attacks without their front sample, units, run-length
+coded land tiles, `CFG2`). Older `CFG1` game streams still load with zeroed
+match statistics. A part is archived only if that needs no garbage collect:
+the OS would ask about it on a 16-bit screen and wipe the map in video memory.
+
+**Career stats (`CFSTAT`):** a compact profile record with aggregate play time,
+results, map counts and match totals. It is written once when a game finishes
+or is abandoned without a save to continue later, not during the simulation.
 
 **Map file (`CFM2`):** name, compression flag, then for each size variant its
 width, height, land tile count, scale (original tiles per CalcFront tile ×16)
