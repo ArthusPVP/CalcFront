@@ -25,13 +25,13 @@ FORCE_INLINE player_t *plp(uint8_t p)
 
 void ai_init_player(uint8_t p)
 {
-    g_pl[p].aiWait = (uint8_t)(2 + rnd_n(8));
-    g_pl[p].aiFlags = (uint8_t)rnd();
+    PL(p)->aiWait = (uint8_t)(2 + rnd_n(8));
+    PL(p)->aiFlags = (uint8_t)rnd();
 }
 
 static tile_t rand_tile_of(uint8_t p, uint8_t tries)
 {
-    player_t *pl = &g_pl[p];
+    player_t *pl = PL(p);
     uint16_t w = (uint16_t)(pl->maxx - pl->minx + 1), h = (uint16_t)(pl->maxy - pl->miny + 1);
     if (!pl->tiles) return NO_TILE;
     while (tries--) {
@@ -45,11 +45,11 @@ static tile_t rand_tile_of(uint8_t p, uint8_t tries)
 /* own land tile within r of c */
 static tile_t own_tile_near(uint8_t p, tile_t c, uint8_t r, uint8_t tries)
 {
-    int16_t cx = (int16_t)tx(c), cy = (int16_t)ty(c);
+    int cx = (int)tx(c), cy = (int)ty(c);
     while (tries--) {
-        int16_t x = (int16_t)(cx + rnd_n(2 * r + 1) - r), y = (int16_t)(cy + rnd_n(2 * r + 1) - r);
+        int x = cx + rnd_n(2 * r + 1) - r, y = cy + rnd_n(2 * r + 1) - r;
         tile_t t;
-        if (x < 1 || y < 1 || x >= (int16_t)g_W - 1 || y >= (int16_t)g_H - 1) continue;
+        if (x < 1 || y < 1 || x >= (int)g_W - 1 || y >= (int)g_H - 1) continue;
         t = TILE(x, y);
         if (IS_LAND(g_map[t]) && OWNER_OF(t) == p) return t;
     }
@@ -145,7 +145,7 @@ static bool try_build_at(uint8_t p, uint8_t type, tile_t t)
 static bool try_build(uint8_t p, uint8_t type)
 {
     uint8_t tries = 12;
-    if (g_pl[p].gold < unit_cost(p, type)) return false;
+    if (PL(p)->gold < unit_cost(p, type)) return false;
     while (tries--) {
         tile_t t = rand_tile_of(p, 6);
         if (t == NO_TILE) return false;
@@ -168,7 +168,7 @@ static bool try_build(uint8_t p, uint8_t type)
 static bool try_upgrade(uint8_t p, uint8_t type)
 {
     uint8_t i;
-    if (g_pl[p].gold < unit_cost(p, type)) return false;
+    if (PL(p)->gold < unit_cost(p, type)) return false;
     for (i = 0; i < g_unHi; i++)
         if (g_un[i].type == type && g_un[i].owner == p && can_build(p, type, g_un[i].pos))
             return build(p, type, g_un[i].pos);
@@ -179,7 +179,7 @@ static bool try_upgrade(uint8_t p, uint8_t type)
 static bool try_factory(uint8_t p)
 {
     uint8_t i, tries;
-    if (g_pl[p].gold < unit_cost(p, U_FACTORY)) return false;
+    if (PL(p)->gold < unit_cost(p, U_FACTORY)) return false;
     for (i = 0; i < g_unHi; i++) {
         unit_t *u = &g_un[i];
         if ((u->type != U_CITY && u->type != U_PORT) || u->owner != p || (u->aux & 1)) continue;
@@ -197,7 +197,7 @@ static bool hostile_trade_target(uint8_t p, uint8_t o)
 
 static void nation_navy(uint8_t p)
 {
-    player_t *pl = &g_pl[p];
+    player_t *pl = PL(p);
     uint8_t i, enemy = pl->aiEnemy;
     for (i = 0; i < g_unHi; i++) {
         unit_t *u = &g_un[i];
@@ -207,7 +207,7 @@ static void nation_navy(uint8_t p)
         if (rnd() & 3) continue;
         comp = g_map[u->pos] & T_COMP;
         /* hunt near an enemy port, else guard one of ours */
-        if (enemy && g_pl[enemy].alive) {
+        if (enemy && PL(enemy)->alive) {
             unit_t *ep = port_on(enemy, comp, u->pos);
             if (ep) goal = water_next_to(ep->pos, comp);
         }
@@ -228,7 +228,7 @@ static void nation_navy(uint8_t p)
 
 static void nation_build(uint8_t p)
 {
-    player_t *pl = &g_pl[p];
+    player_t *pl = PL(p);
     uint8_t diff = g_cfg.difficulty;
     uint8_t structs = 0, ports, cities, factories, ships, i;
     uint8_t maxStructs = (uint8_t)(3 + pl->tiles / 40);
@@ -253,7 +253,7 @@ static void nation_build(uint8_t p)
         if (try_factory(p)) return;
     }
     if (diff >= DIFF_MEDIUM && pl->aiEnemy && count_units(p, U_POST) < 2 &&
-        g_pl[pl->aiEnemy].troops > pl->troops && structs < maxStructs) {
+        PL(pl->aiEnemy)->troops > pl->troops && structs < maxStructs) {
         if (try_build(p, U_POST)) return;
     }
     if (diff >= DIFF_MEDIUM && !count_units(p, U_SILO) && pl->gold > 1400000) {
@@ -284,7 +284,7 @@ static uint8_t strongest_enemy(uint8_t p)
     uint8_t i, best = 0;
     uint16_t bt = 0;
     for (i = 1; i <= g_nplayers; i++) {
-        player_t *o = &g_pl[i];
+        player_t *o = PL(i);
         if (i == p || !o->alive || ALLIED(p, i)) continue;
         if (o->tiles > bt) {
             bt = o->tiles;
@@ -296,17 +296,17 @@ static uint8_t strongest_enemy(uint8_t p)
 
 static void nation_nuke(uint8_t p)
 {
-    player_t *pl = &g_pl[p];
+    player_t *pl = PL(p);
     uint8_t victim = pl->aiEnemy, type = U_ATOM, i;
     tile_t target = NO_TILE;
     if (pl->gold < 750000 + 200000 || find_silo(p) < 0) return;
-    if (!victim || !g_pl[victim].alive || ALLIED(p, victim)) {
+    if (!victim || !PL(victim)->alive || ALLIED(p, victim)) {
         victim = strongest_enemy(p);
         /* only nuke a bystander if it is running away with the game */
         if (!victim || land_pct10(victim) < 250) return;
     }
-    if (g_pl[victim].tiles < 30) return;
-    if (pl->gold > 5500000 && g_pl[victim].tiles > 400) type = U_HYDRO;
+    if (PL(victim)->tiles < 30) return;
+    if (pl->gold > 5500000 && PL(victim)->tiles > 400) type = U_HYDRO;
     if (pl->gold > unit_cost(p, U_MIRV) + 1000000 && land_pct10(victim) > 400) type = U_MIRV;
     for (i = 0; i < g_unHi; i++) {
         unit_t *u = &g_un[i];
@@ -328,7 +328,7 @@ static bool shore_on(tile_t t, uint8_t seas)
 
 static void nation_boat(uint8_t p)
 {
-    player_t *pl = &g_pl[p];
+    player_t *pl = PL(p);
     uint8_t tries = 24, i, victim = 0, seas;
     tile_t best = NO_TILE;
     uint16_t bd = 0xFFFF;
@@ -341,7 +341,7 @@ static void nation_boat(uint8_t p)
     /* an overseas rival: the weakest one we can take on */
     limit = pl->troops >= pl->maxTroops - pl->maxTroops / 10 ? pl->troops : pl->troops / 2;
     for (i = 1; i <= g_nplayers; i++) {
-        player_t *o = &g_pl[i];
+        player_t *o = PL(i);
         if (i == p || !o->alive || ALLIED(p, i) || o->troops > limit) continue;
         if (o->troops < vt) {
             vt = o->troops;
@@ -349,7 +349,7 @@ static void nation_boat(uint8_t p)
         }
     }
     if (victim && (rnd() & 1)) {
-        player_t *o = &g_pl[victim];
+        player_t *o = PL(victim);
         for (i = 0; i < 40; i++) {
             tile_t t = rnd_tile(o->minx, (uint16_t)(o->maxx - o->minx + 1), o->miny, (uint16_t)(o->maxy - o->miny + 1));
             if (IS_LAND(g_map[t]) && OWNER_OF(t) == victim && shore_on(t, seas)) {
@@ -365,7 +365,7 @@ static void nation_boat(uint8_t p)
         if (t == NO_TILE || !shore_on(t, seas)) continue;
         o = OWNER_OF(t);
         if (o == p || (o && ALLIED(p, o))) continue;
-        if (o && g_pl[o].troops > pl->troops / 2) continue;
+        if (o && PL(o)->troops > pl->troops / 2) continue;
         d = mdist(t, home);
         if (!o) d >>= 1; /* free land is the better prize */
         if (d < bd) {
@@ -467,7 +467,8 @@ static void nation_think(player_t *pl, uint8_t p)
     if (diff >= DIFF_HARD && !target && pl->allies && (rnd() & 15) == 0) {
         player_t *o = plp(1);
         for (i = 1; i <= g_nplayers; i++, o++)
-            if (MASKBIT(pl->allies, i) && MASKBIT(pl->nbrs, i) && o->troops < pl->troops / 3) {
+            if (MASKBIT(pl->allies, i) && !TEAMMATE(p, i) && MASKBIT(pl->nbrs, i) &&
+                o->troops < pl->troops / 3) {
                 ally_break(p, i);
                 pl->aiEnemy = i;
                 break;

@@ -37,11 +37,11 @@ FORCE_INLINE uint24_t lo24(const uint32_t *v)
 #endif
 }
 
-/* &g_pl[p]: the index shift is a library call on the eZ80 */
+/* PL(p): the index shift is a library call on the eZ80 */
 FORCE_INLINE player_t *pl_of(uint8_t p)
 {
 #ifdef HOST
-    return &g_pl[p];
+    return PL(p);
 #else
     union {
         uint24_t v;
@@ -168,7 +168,7 @@ uint16_t front_scan(const uint8_t *p, uint24_t len, uint24_t rows, uint8_t def, 
  * ring. With stopAtFirst it only answers "is there a border at all". */
 static uint16_t scan_front(attack_t *a, uint8_t att, uint8_t def, bool stopAtFirst)
 {
-    player_t *pl = &g_pl[att];
+    player_t *pl = PL(att);
     uint16_t x, x0, x1, y0, y1;
     uint16_t n;
     if (!pl->tiles) return 0;
@@ -177,7 +177,7 @@ static uint16_t scan_front(attack_t *a, uint8_t att, uint8_t def, bool stopAtFir
     x1 = pl->maxx + 2 < g_W ? pl->maxx + 1 : (uint16_t)(g_W - 2);
     y1 = pl->maxy + 2 < g_H ? pl->maxy + 1 : (uint16_t)(g_H - 2);
     if (def) {
-        player_t *dp = &g_pl[def];
+        player_t *dp = PL(def);
         if (!dp->tiles) return 0;
         if (dp->minx > x0) x0 = dp->minx;
         if (dp->miny > y0) y0 = dp->miny;
@@ -235,12 +235,18 @@ uint32_t incoming_troops(uint8_t p, uint8_t *from)
 static bool attack_open(attack_t *a, attack_t *same, uint8_t att, uint8_t def, uint32_t troops,
                         uint8_t kind);
 
+/* att is alive, and def is someone else, alive and not an ally (or 0) */
+static bool may_attack(uint8_t att, uint8_t def)
+{
+    if (att == def || !PL(att)->alive) return false;
+    return !def || (PL(def)->alive && !ALLIED(att, def));
+}
+
 bool attack_start(uint8_t att, uint8_t def, uint32_t troops, bool removeFromOwner)
 {
     attack_t *a = 0, *o, *same = 0;
-    player_t *pl = &g_pl[att];
-    if (att == def || !pl->alive) return false;
-    if (def && (!g_pl[def].alive || ALLIED(att, def))) return false;
+    player_t *pl = PL(att);
+    if (!may_attack(att, def)) return false;
     if (removeFromOwner && troops > pl->troops) troops = pl->troops;
     if (troops < 10) return false;
 
@@ -269,7 +275,7 @@ static bool attack_open(attack_t *a, attack_t *same, uint8_t att, uint8_t def, u
                         uint8_t kind)
 {
     attack_t *o;
-    player_t *pl = &g_pl[att];
+    player_t *pl = PL(att);
     bool countered = false;
     /* opposing attack: the two stacks cancel out, troop for troop (first,
      * as in OpenFront, also when this adds to an attack already running) */
@@ -318,9 +324,7 @@ bool attack_start_at(uint8_t att, uint8_t def, uint32_t troops, tile_t land)
 {
     attack_t *a = 0, *o;
     uint8_t i;
-    if (att == def || !g_pl[att].alive) return false;
-    if (def && (!g_pl[def].alive || ALLIED(att, def))) return false;
-    if (troops < 10) return false;
+    if (!may_attack(att, def) || troops < 10) return false;
     FOR_ATTACKS(o)
         if (!o->active) {
             a = o;
@@ -365,13 +369,13 @@ static void end_attack(attack_t *a, uint8_t malusPct)
 {
     uint32_t t = a->troops;
     if (malusPct) t -= (t / 100) * malusPct;
-    if (g_pl[a->att].alive) add_troops(a->att, t);
+    if (PL(a->att)->alive) add_troops(a->att, t);
     a->active = 0;
 }
 
 static void annex_all(uint8_t att, uint8_t def)
 {
-    player_t *dp = &g_pl[def];
+    player_t *dp = PL(def);
     uint16_t x, y, x0 = dp->minx, x1 = dp->maxx, y0 = dp->miny, y1 = dp->maxy;
     /* at most 2 tiles left in a box that can be large: stop at the last one */
     for (y = y0; dp->tiles; y++) {
@@ -643,8 +647,149 @@ __attribute__((used)) void atk_free_tables(void)
     }
 }
 
-/* conquer, timed in the profiling build */
-__attribute__((used)) void atk_conquer(tile_t t, uint8_t p) { PROF(1, conquer(t, p)); }
+/* ---------------------------------------------------------- enclaves --- */
+/* Land cut off by a conquest and surrounded on every side by the
+ * conqueror's land (no coast, no ally) is annexed by it, as in OpenFront.
+ * Only a conquest that splits the open land (anything but the conqueror's)
+ * among t's 8 neighbours can close one in. The parts are then flooded side
+ * by side in a 64x64 window around t: a part that runs out of tiles is an
+ * enclave; one that reaches water, an ally, another part or the window edge
+ * is not. The flood stops once only one part is left and none got out. */
+#define EW 64 /* window side */
+
+/* the ring around t: N NE E SE S SW W NW (the even ones are t's 4
+ * neighbours), as tile offsets for map width encW and as window offsets */
+static int encOfs[8];
+static uint16_t encW;
+static const int8_t encWofs[8] = {-EW, 1 - EW, 1, EW + 1, EW, EW - 1, -1, -EW - 1};
+
+/* runs of open ring cells (bit i of m), along the ring: run[i] = its run,
+ * 0 when closed. Returns how many runs hold a 4-neighbour of t. */
+static uint8_t ring_runs(uint8_t m, uint8_t run[8])
+{
+    uint8_t i, j, n = 0, k = 0, last = 0, start = 0;
+    memset(run, 0, 8);
+    if (m == 0xFF) return 1;
+    while (m & g_bitMask[start]) start++; /* a closed cell */
+    for (i = 1; i <= 8; i++) {
+        j = (uint8_t)(start + i) & 7;
+        if (!(m & g_bitMask[j])) continue;
+        if (!run[(j + 7) & 7]) n++;
+        run[j] = n;
+        if (!(j & 1) && last != n) last = n, k++;
+    }
+    return k;
+}
+
+static uint8_t encSplit[32]; /* bit m: ring mask m splits the open land */
+
+void enclave_tables(void)
+{
+    uint8_t run[8], m = 0;
+    do
+        if (ring_runs(m, run) > 1) encSplit[g_bitLo[m]] |= g_bitMask[m];
+    while (++m);
+}
+
+static void enclave_fill(tile_t t, uint8_t p, uint8_t m)
+{
+    uint8_t *mark = (uint8_t *)g_mem->hq; /* window cell -> its part */
+    tile_t *qt = g_mem->vlist;
+    uint16_t *qw = g_mem->hk, h = 0, e = 0, pend[5] = {0}, j;
+    uint8_t run[8], part[5] = {0}, state[5] = {0}, np = 0, left = 0, got = 0, i, k;
+    uint32_t allies = PL(p)->allies;
+    typedef char room[sizeof g_mem->hq == EW * EW && sizeof g_mem->hk == sizeof g_mem->vlist ? 1 : -1];
+    (void)sizeof(room);
+
+    ring_runs(m, run);
+    memset(mark, 0, EW * EW);
+    for (i = 0; i < 8; i += 2) { /* a part per run, seeded with its 4-neighbours */
+        tile_t n = (tile_t)(t + encOfs[i]);
+        if (!run[i]) continue;
+        if (!part[run[i]]) part[run[i]] = ++np, left++;
+        k = part[run[i]];
+        if (state[k]) continue;
+        if (!IS_LAND(g_map[n])) { /* coast */
+            state[k] = 1, left--, got = 1;
+            continue;
+        }
+        qw[e] = (uint16_t)(EW / 2 * EW + EW / 2 + encWofs[i]);
+        mark[qw[e]] = k;
+        qt[e++] = n;
+        pend[k]++;
+    }
+    while (h < e && left > !got) {
+        tile_t c = qt[h];
+        uint16_t w = qw[h++];
+        k = mark[w];
+        if (state[k]) continue;
+        for (i = 0; i < 8; i += 2) {
+            tile_t n = (tile_t)(c + encOfs[i]);
+            uint8_t b = g_map[n], o = b & T_OWNER, nk;
+            uint16_t nw = (uint16_t)(w + encWofs[i]);
+            if (IS_LAND(b) && o == p) continue;
+            /* water, an ally, the window's outer cells */
+            if (!IS_LAND(b) || (o && MASKBIT(allies, o)) || (uint8_t)((nw + 1) & (EW - 1)) < 2 ||
+                (uint16_t)(nw - EW) >= EW * (EW - 2))
+                break;
+            nk = mark[nw];
+            if (nk == k) continue;
+            if (nk) { /* met another part: the two are one */
+                if (!state[nk]) state[nk] = 1, left--;
+                break;
+            }
+            if (e == VMAX) return; /* out of room: give up */
+            mark[nw] = k;
+            qt[e] = n;
+            qw[e++] = nw;
+            pend[k]++;
+        }
+        if (i < 8) /* got out */
+            state[k] = 1, left--, got = 1;
+        else if (--pend[k] == 0) { /* closed in: annex it */
+            state[k] = 2, left--;
+            for (j = 0; j < e; j++)
+                if (mark[qw[j]] == k) conquer(qt[j], p);
+        }
+    }
+}
+
+/* the open cells (not p's land) among the ring cells of bit b, b << 2,
+ * b << 4, b << 6: t's 4 neighbours (b = 1) or its diagonals (b = 2) */
+static uint8_t ring_open(const uint8_t *c, uint8_t b, uint8_t p)
+{
+    const int *o = encOfs + (b >> 1);
+    uint8_t m = 0;
+    do {
+        uint8_t v = c[*o];
+        if (!LAND_OF(v, p)) m |= b;
+        o += 2;
+    } while ((b <<= 2));
+    return m;
+}
+
+/* after p took t: annex what that closed in */
+static void enclave_check(tile_t t, uint8_t p)
+{
+    const uint8_t *c = g_map + t;
+    uint8_t m, i;
+    if (encW != g_W) {
+        encW = g_W;
+        for (i = 0; i < 8; i++) /* the row of the cell: -1 for N NE NW, 1 for SE S SW */
+            encOfs[i] = encWofs[i] + (i == 0 || i == 1 || i == 7 ? -1 : i >= 3 && i <= 5) * (int)(g_W - EW);
+    }
+    m = ring_open(c, 1, p);
+    if (!(m & (m - 1))) return; /* a split needs two open 4-neighbours */
+    m |= ring_open(c, 2, p);
+    if (encSplit[g_bitLo[m]] & g_bitMask[m]) enclave_fill(t, p, m);
+}
+
+/* conquer, timed in the profiling build; then the enclaves it closed */
+__attribute__((used)) void atk_conquer(tile_t t, uint8_t p)
+{
+    PROF(1, conquer(t, p));
+    enclave_check(t, p);
+}
 
 /* The tick's budget (border size + rnd_n(5), times 64), the per-tick values
  * of the tile cost (atk_K) and atk_ctx for the tile loop. Assembly on the

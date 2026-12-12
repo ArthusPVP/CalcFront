@@ -2,6 +2,7 @@
 #ifndef UI_H
 #define UI_H
 
+#include <stdarg.h>
 #include <graphx.h>
 #include "../sim/sim.h"
 
@@ -47,24 +48,35 @@ uint16_t draw_selftest(void); /* assembly against C: mismatches */
 #endif
 
 /* hud.c */
-void fmt_num(char *dst, uint32_t v);
-void fmt_troops(char *dst, uint32_t v);
+#define fmt_num(dst, v) ((void)s_num(dst, v))
+#define fmt_troops(dst, v) ((void)s_troops(dst, v))
 char *s_cat(char *dst, const char *src);
 char *s_num(char *dst, uint32_t v);
 char *s_troops(char *dst, uint32_t v);
 char *s_pct(char *dst, uint16_t p100, bool twoDecimals); /* 0.01% units */
 char *s_time(char *dst, uint32_t seconds);               /* m:ss or h:mm:ss */
 char *s_fmt(char *dst, const char *f, ...);              /* see hud.c */
+char *s_vfmt(char *dst, const char *f, va_list ap);
 uint32_t troops_out(uint8_t p);                          /* in attacks and boats */
-void hud_text(const char *s, int x, int y, uint8_t color);
-void hud_center(const char *s, int y, uint8_t color);
+extern uint8_t outFronts, outBoats;                      /* counted by troops_out */
+void hud_text(const char *s, int x, uint8_t y, uint8_t color);
+void hud_center(const char *s, uint8_t y, uint8_t color);
 void hud_invalidate(void); /* the next hud_* calls redraw everything */
 void hud_top(void);
 void hud_info(const char *s, uint8_t color, const char *right);
 void hud_keys(const char *const *top, const char *const *bottom, const uint8_t *colors);
 void hud_panel(void);
 void hud_logo(int y);                          /* the CALCFRONT logo, centred */
-int hud_keycap(const char *s, int x, int y);   /* a key drawn as a cap; returns its width */
-void hud_lines(const char *s, int x, int y, uint8_t color); /* text with \n line breaks */
+int hud_keycap(const char *s, int x, uint8_t y);   /* a key drawn as a cap; returns its width */
+int hud_lines(const char *s, int x, int y, uint8_t color); /* text with \n line breaks; returns y under it */
+void hud_tip(const char *s);                                /* the tutorial's prompt */
+
+/* main.c: lifetime statistics, in screen order (stats_add(ST_PURG, 1) etc.
+ * from any feature). New ones go at the end: older files load them as 0. */
+enum {
+    ST_SECS, ST_PLAYED, ST_WON, ST_LOST, ST_PURG, ST_BEST, ST_GOLD, ST_TROOPS, ST_TILES,
+    ST_BUILDS, ST_NUKES, ST_BOATS, ST_KILLS, ST_N
+};
+void stats_add(uint8_t field, uint32_t n);
 
 #endif

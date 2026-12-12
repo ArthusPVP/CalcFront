@@ -31,7 +31,7 @@ Shoreline and borders are derived from neighbours.
 Kept, with the original formulas rescaled to the smaller tile count:
 
 - **Spawn phase** — pick your start tile with the cursor; AI players spawn too.
-- **Troops** — cap `2·(tiles^0.6·1000 + 50000) + 250k per city level`, growth
+- **Troops** — cap `2·(tiles^0.6·1000/3 + 50000) + 250k per city level` (land ⅓ of OpenFront's, issue #24), growth
   `(10 + troops^0.73/4)·(1 − troops/cap)`; tribes get ⅓ cap and ½ growth.
 - **Gold** — income per tick, spent on structures and weapons.
 - **Attacks** — send a % of troops (adjustable ratio) at a neighbour or at unowned land;

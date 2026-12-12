@@ -52,6 +52,14 @@ int16_t ship_near(tile_t t, uint8_t r, uint8_t type, uint8_t owner)
     return best;
 }
 
+/* forget the route (searched again when needed) */
+static void route_drop(unit_t *u)
+{
+    path_release(u->path);
+    u->path = 0xFF;
+    u->timer2 = 0;
+}
+
 /* follow the stored route one tile: 0 moving, 1 arrived, 2 no route */
 static uint8_t ship_advance(unit_t *u)
 {
@@ -62,8 +70,7 @@ static uint8_t ship_advance(unit_t *u)
         /* end of a truncated route (or none yet): plan the rest, in a tick
          * of its own */
         if (path_busy()) return 0;
-        path_release(u->path);
-        u->timer2 = 0;
+        route_drop(u);
         u->path = path_find(u->pos, u->dst);
         d = path_step(u->path, 0);
         if (d < 0) return 2;
@@ -151,7 +158,7 @@ static tile_t landing_near(tile_t target, uint8_t seas, uint8_t *comp)
         if (lBest != NO_TILE && lBd <= (unsigned)((r + 1) * (r + 1))) break;
     }
     if (lBest == NO_TILE && lOwn) {
-        const player_t *o = &g_pl[lOwn];
+        const player_t *o = PL(lOwn);
         int dy, maxdy = o->maxy - o->miny;
         for (dy = 0; dy <= maxdy && (unsigned)(dy * dy) < lBd; dy++)
             for (x = o->minx; x <= o->maxx; x++) {
@@ -172,15 +179,9 @@ bool launch_boat(uint8_t p, tile_t target, uint32_t troops)
     if (!IS_LAND(g_map[target])) return false;
     def = OWNER_OF(target);
     if (def == p || (def && ALLIED(p, def))) return false;
-    if (pl->boats >= 3) {
-        if (p == HUMAN) ui_event(EV_BUSY, 0, 0);
-        return false;
-    }
+    if (pl->boats >= 3) return refuse(p, EV_BUSY);
     if (troops > pl->troops) troops = pl->troops;
-    if (troops < 100) {
-        if (p == HUMAN) ui_event(EV_NOTROOPS, 0, 0);
-        return false;
-    }
+    if (troops < 100) return refuse(p, EV_NOTROOPS);
     /* land on a sea that touches our own coast: the target's nearest beach
      * may face a sea we cannot reach */
     seas = coast_bodies(p);
@@ -196,15 +197,9 @@ bool launch_boat(uint8_t p, tile_t target, uint32_t troops)
     g_boatTry++;
     if (src == NO_TILE) g_boatFail++;
 #endif
-    if (src == NO_TILE) {
-        if (p == HUMAN) ui_event(EV_NOROUTE, 0, 0);
-        return false;
-    }
+    if (src == NO_TILE) return refuse(p, EV_NOROUTE);
     slot = path_find(w0, w1);
-    if (slot == 0xFF) {
-        if (p == HUMAN) ui_event(EV_NOROUTE, 0, 0);
-        return false;
-    }
+    if (slot == 0xFF) return refuse(p, EV_NOROUTE);
     u = new_unit(U_BOAT, p, w0);
     if (!u) {
         path_release(slot);
@@ -231,7 +226,7 @@ void boat_tick(unit_t *u)
     r = ship_advance(u);
     if (!r) return;
     del_unit(u);
-    if (!g_pl[p].alive) return;
+    if (!PL(p)->alive) return;
     if (r == 2) {
         add_troops(p, troops);
         return;
@@ -241,10 +236,10 @@ void boat_tick(unit_t *u)
         add_troops(p, troops);
         return;
     }
-    if (o == HUMAN) ui_event(EV_BOAT_LAND, p, 0);
+    ui_note(o, EV_BOAT_LAND, p, 0);
     conquer(land, p);
-    if (!g_pl[p].alive) return;
-    if (o && !g_pl[o].alive) o = 0;
+    if (!PL(p)->alive) return;
+    if (o && !PL(o)->alive) o = 0;
     if (!attack_start_at(p, o, troops, land)) add_troops(p, troops);
 }
 
@@ -271,8 +266,9 @@ void port_tick(uint8_t i)
 {
     unit_t *port = &g_un[i], *dst = 0, *u;
     uint8_t p = port->owner, comp, n = 0, k, l, slot;
-    uint8_t cand[48];
-    uint16_t cdist[48], lv, nb, close, rate, total = 0, roll;
+    static uint8_t cand[48]; /* static: a frame over 128 bytes costs code */
+    static uint16_t cdist[48];
+    uint16_t lv, nb, close, rate, total = 0, roll;
     tile_t w0, w1;
 
     if (((uint8_t)g_tick + i) & 7) return;
@@ -294,7 +290,7 @@ void port_tick(uint8_t i)
     comp = shore_comp(port->pos);
     for (k = 0; k < g_unHi && n < 48; k++) {
         unit_t *c = &g_un[k];
-        if (c->type != U_PORT || !BUILT(c) || c->owner == p || !g_pl[c->owner].alive) continue;
+        if (c->type != U_PORT || !BUILT(c) || c->owner == p || !PL(c->owner)->alive) continue;
         if (!can_trade(p, c->owner) || water_next_to(c->pos, comp) == NO_TILE) continue;
         cand[n] = k;
         cdist[n] = mdist(port->pos, c->pos);
@@ -348,9 +344,7 @@ static bool trade_redirect(unit_t *u)
     uint8_t comp = g_map[u->pos] & T_COMP;
     unit_t *port = port_on(u->owner, comp, u->pos);
     if (!port) return false;
-    path_release(u->path);
-    u->path = 0xFF;
-    u->timer2 = 0;
+    route_drop(u);
     u->tgt = port->pos;
     u->dst = water_next_to(port->pos, comp);
     u->aux = u->owner;
@@ -366,7 +360,7 @@ void trade_tick(unit_t *u)
     if (--u->timer) return;
     u->timer = ship_delay();
     k = unit_at(u->tgt);
-    if (k < 0 || g_un[k].type != U_PORT || g_un[k].owner != b || !g_pl[b].alive) {
+    if (k < 0 || g_un[k].type != U_PORT || g_un[k].owner != b || !PL(b)->alive) {
         if (!captured || !trade_redirect(u)) {
             del_unit(u);
             return;
@@ -384,11 +378,11 @@ void trade_tick(unit_t *u)
     g = gold_mul(trade_gold(u->dist));
     del_unit(u);
     if (captured) {
-        if (g_pl[u->owner].alive) g_pl[u->owner].gold += g;
+        if (PL(u->owner)->alive) PL(u->owner)->gold += g;
         return;
     }
-    if (g_pl[a].alive) g_pl[a].gold += g;
-    if (g_pl[b].alive) g_pl[b].gold += g;
+    if (PL(a)->alive) PL(a)->gold += g;
+    if (PL(b)->alive) PL(b)->gold += g;
 }
 
 /* ----------------------------------------------------------- warships --- */
@@ -417,9 +411,7 @@ void warship_order(uint8_t idx, tile_t to)
     if (u->type != U_WARSHIP || IS_LAND(g_map[to]) ||
         (g_map[to] & T_COMP) != (g_map[u->pos] & T_COMP))
         return;
-    path_release(u->path);
-    u->path = 0xFF;
-    u->timer2 = 0;
+    route_drop(u);
     u->dst = to;
     u->tgt = to;
     u->aux = 0;
@@ -506,9 +498,7 @@ static void patrol_step(unit_t *u)
     uint8_t r;
     if (u->tgt == NO_TILE || u->pos == u->tgt) {
         uint8_t comp = g_map[u->pos] & T_COMP;
-        path_release(u->path);
-        u->path = 0xFF;
-        u->timer2 = 0;
+        route_drop(u);
         u->tgt = random_water_near(u->dst, orig2tiles(100) / 2 + 2, comp);
         return;
     }
@@ -563,9 +553,7 @@ void warship_tick(uint8_t i)
     if (!retreating && (uint16_t)u->hp * 4 <= (uint16_t)maxhp * 3) {
         unit_t *port = port_on(p, comp, u->pos);
         if (port) {
-            path_release(u->path);
-            u->path = 0xFF;
-            u->timer2 = 0;
+            route_drop(u);
             u->tgt = water_next_to(port->pos, comp);
             u->orig = WS_RETREAT;
             retreating = true;
@@ -627,12 +615,12 @@ void shell_tick(unit_t *u)
         u->type = U_NONE;
         return;
     }
-    for (k = 0; k < 2; k++) {
-        int16_t x = (int16_t)tx(u->pos), y = (int16_t)ty(u->pos);
-        int16_t gx = (int16_t)tx(t->pos), gy = (int16_t)ty(t->pos);
-        if (x == gx && y == gy) break;
-        x += gx > x ? 1 : (gx < x ? -1 : 0);
-        y += gy > y ? 1 : (gy < y ? -1 : 0);
+    {
+        int x = (int)tx(u->pos), y = (int)ty(u->pos), gx = (int)tx(t->pos), gy = (int)ty(t->pos);
+        for (k = 0; k < 2 && (x != gx || y != gy); k++) {
+            x += gx > x ? 1 : (gx < x ? -1 : 0);
+            y += gy > y ? 1 : (gy < y ? -1 : 0);
+        }
         u->pos = TILE(x, y);
     }
     if (mdist(u->pos, t->pos) > 1) return;
@@ -645,7 +633,7 @@ void shell_tick(unit_t *u)
     {
         unit_t *ws = &g_un[u->aux2];
         uint8_t victim = t->owner, kind = t->type;
-        if (victim == HUMAN) ui_event(EV_LOST_UNIT, kind, u->owner);
+        ui_note(victim, EV_LOST_UNIT, kind, u->owner);
         rel_add(victim, u->owner, -10);
         del_unit(t);
         if (ws->type == U_WARSHIP && ws->owner == u->owner) {

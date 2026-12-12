@@ -59,9 +59,10 @@ static void dirty_line(tile_t a, tile_t b)
 
 static bool has_edge(uint8_t set, tile_t a, tile_t b)
 {
+    const tile_t *ea = edgeA[set], *eb = edgeB[set];
     uint16_t k;
     for (k = 0; k < nEdges[set]; k++)
-        if (edgeA[set][k] == a && edgeB[set][k] == b) return true;
+        if (ea[k] == a && eb[k] == b) return true;
     return false;
 }
 
@@ -96,6 +97,15 @@ static void link(uint8_t a, uint8_t b)
         }
 }
 
+/* repaint the segments of set `from` missing from set `other` */
+static void dirty_gone(uint8_t from, uint8_t other)
+{
+    const tile_t *a = edgeA[from], *b = edgeB[from];
+    uint16_t k;
+    for (k = 0; k < nEdges[from]; k++)
+        if (!has_edge(other, a[k], b[k])) dirty_line(a[k], b[k]);
+}
+
 static void rebuild(void)
 {
     uint8_t i, j, sa, sb, r = range_tiles(), rr = (uint8_t)(r + r / 3), nw = cur ^ 1;
@@ -104,10 +114,11 @@ static void rebuild(void)
      * here): the loops below then skip all other units */
     uint8_t *fac = bfsPrev, *st = bfsQ, nf = 0, ns = 0;
     uint16_t *sx = g_mem->vlist, *sy = sx + MAX_UNITS;
-    uint16_t k;
+    uint16_t k, *nE = &nEdges[nw];
+    tile_t *nA = edgeA[nw], *nB = edgeB[nw];
     dirty = false;
     memset(adj, NONE, sizeof adj);
-    nEdges[nw] = 0;
+    *nE = 0;
 
     /* stations: near a finished factory */
     for (i = 0; i < g_unHi; i++)
@@ -131,14 +142,15 @@ static void rebuild(void)
     /* links: each station to its nearest stations, straight over land */
     for (sa = 0; sa < ns; sa++) {
         uint8_t blocked[6], nb = 0, k;
+        uint16_t x = sx[sa], y = sy[sa];
         i = st[sa];
         while (degree(i) < MAX_ADJ && nb < sizeof blocked) {
             uint8_t best = NONE;
             uint16_t bd = 0xFFFF;
             for (sb = 0; sb < ns; sb++) {
                 /* near() and mdist(), from the listed columns and rows */
-                uint16_t dx = sx[sa] > sx[sb] ? sx[sa] - sx[sb] : sx[sb] - sx[sa];
-                uint16_t dy = sy[sa] > sy[sb] ? sy[sa] - sy[sb] : sy[sb] - sy[sa], d;
+                uint16_t dx = x > sx[sb] ? x - sx[sb] : sx[sb] - x;
+                uint16_t dy = y > sy[sb] ? y - sy[sb] : sy[sb] - y, d;
                 if (dx > rr || dy > rr || (uint16_t)(dx * dx + dy * dy) > (uint16_t)rr * rr) continue;
                 j = st[sb];
                 if (j == i || linked(i, j) || degree(j) >= MAX_ADJ) continue;
@@ -155,9 +167,9 @@ static void rebuild(void)
             if (land_line(g_un[i].pos, g_un[best].pos)) {
                 tile_t a = g_un[i].pos, b = g_un[best].pos;
                 link(i, best);
-                if (nEdges[nw] < MAX_EDGES) {
-                    edgeA[nw][nEdges[nw]] = a < b ? a : b;
-                    edgeB[nw][nEdges[nw]++] = a < b ? b : a;
+                if (*nE < MAX_EDGES) {
+                    nA[*nE] = a < b ? a : b;
+                    nB[(*nE)++] = a < b ? b : a;
                 }
             } else
                 blocked[nb++] = best; /* water in the way */
@@ -165,17 +177,15 @@ static void rebuild(void)
     }
     /* redraw the bitmap, repaint only what changed */
     memset(g_railbits, 0, sizeof g_mem->railbits);
-    for (k = 0; k < nEdges[nw]; k++) draw_line(edgeA[nw][k], edgeB[nw][k]);
-    for (k = 0; k < nEdges[cur]; k++)
-        if (!has_edge(nw, edgeA[cur][k], edgeB[cur][k])) dirty_line(edgeA[cur][k], edgeB[cur][k]);
-    for (k = 0; k < nEdges[nw]; k++)
-        if (!has_edge(cur, edgeA[nw][k], edgeB[nw][k])) dirty_line(edgeA[nw][k], edgeB[nw][k]);
+    for (k = 0; k < *nE; k++) draw_line(nA[k], nB[k]);
+    dirty_gone(cur, nw);
+    dirty_gone(nw, cur);
     cur = nw;
 }
 
-/* breadth-first search over the station graph; returns the first hop from
- * `from` toward `to`, or NONE */
-static uint8_t next_hop(uint8_t from, uint8_t to)
+/* breadth-first search over the station graph from `from`, up to `to`
+ * (NONE: all it reaches); returns the number of stations queued */
+static uint8_t bfs(uint8_t from, uint8_t to)
 {
     uint8_t qh = 0, qt = 0, k, cur;
     memset(bfsPrev, NONE, sizeof bfsPrev);
@@ -191,10 +201,15 @@ static uint8_t next_hop(uint8_t from, uint8_t to)
             bfsQ[qt++] = n;
         }
     }
+    return qt;
+}
+
+/* the first hop from `from` toward `to` after bfs(from, ...), or NONE */
+static uint8_t hop_to(uint8_t from, uint8_t to)
+{
     if (bfsPrev[to] == NONE) return NONE;
-    cur = to;
-    while (bfsPrev[cur] != from) cur = bfsPrev[cur];
-    return cur;
+    while (bfsPrev[to] != from) to = bfsPrev[to];
+    return to;
 }
 
 void rail_rebuild(void) { rebuild(); }
@@ -214,7 +229,7 @@ static bool trade_stop(const unit_t *s, uint8_t owner)
 void factory_tick(uint8_t i)
 {
     unit_t *f = &g_un[i], *t;
-    uint8_t p = f->owner, qh = 0, qt = 0, k, cur, n = 0, pick, hop, l;
+    uint8_t p = f->owner, qt, k, cur, n = 0, pick, hop, l;
     uint16_t lv;
     uint32_t rate;
 
@@ -234,19 +249,9 @@ void factory_tick(uint8_t i)
     if (l == f->level) return;
 
     /* reachable trade destinations */
-    memset(bfsPrev, NONE, sizeof bfsPrev);
-    bfsPrev[i] = i;
-    bfsQ[qt++] = i;
-    while (qh < qt) {
-        cur = bfsQ[qh++];
-        if (cur != i && trade_stop(&g_un[cur], p)) n++;
-        for (k = 0; k < MAX_ADJ; k++) {
-            uint8_t nb = adj[cur][k];
-            if (nb == NONE || bfsPrev[nb] != NONE) continue;
-            bfsPrev[nb] = cur;
-            bfsQ[qt++] = nb;
-        }
-    }
+    qt = bfs(i, NONE);
+    for (k = 1; k < qt; k++)
+        if (trade_stop(&g_un[bfsQ[k]], p)) n++;
     if (!n) return;
     pick = (uint8_t)rnd_n(n);
     for (k = 1; k < qt; k++) {
@@ -254,7 +259,7 @@ void factory_tick(uint8_t i)
         if (!trade_stop(&g_un[cur], p)) continue;
         if (!pick--) break;
     }
-    hop = next_hop(i, cur);
+    hop = hop_to(i, cur); /* the search above reached cur */
     if (hop == NONE) return;
     t = new_unit(U_TRAIN, p, f->pos);
     if (!t) return;
@@ -301,8 +306,8 @@ void train_tick(unit_t *u)
     st = &g_un[k];
     if (trade_stop(st, u->owner)) {
         uint32_t g = train_gold(u->owner, st->owner, u->dist);
-        g_pl[u->owner].gold += g;
-        if (st->owner != u->owner) g_pl[st->owner].gold += g;
+        PL(u->owner)->gold += g;
+        if (st->owner != u->owner) PL(st->owner)->gold += g;
         u->dist++;
     }
     if (u->tgt == u->dst) {
@@ -315,7 +320,8 @@ void train_tick(unit_t *u)
             del_unit(u);
             return;
         }
-        hop = next_hop((uint8_t)k, (uint8_t)d);
+        bfs((uint8_t)k, (uint8_t)d);
+        hop = hop_to((uint8_t)k, (uint8_t)d);
     }
     if (hop == NONE) {
         del_unit(u);

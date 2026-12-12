@@ -3,7 +3,7 @@
 # vendor/openfront-maps. They are licensed CC BY-SA 4.0 by OpenFront.
 set -e
 cd "$(dirname "$0")/.."
-MAPS="world europe africa asia northamerica southamerica oceania mena britannia japan blacksea italia australia pangaea mars france"
+MAPS="world europe africa asia northamerica southamerica oceania mena britannia japan blacksea italia australia pangaea mars france antarctica china germany unitedstates russia turkiye indiansubcontinent thebox"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 git clone --quiet --depth 1 --filter=blob:none --sparse https://github.com/openfrontio/OpenFrontIO.git "$tmp/of"

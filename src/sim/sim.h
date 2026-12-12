@@ -17,7 +17,8 @@ typedef uint32_t uint24_t;
  *   bits 5-6 terrain (0 water, 1 plains, 2 highland, 3 mountain)
  *   land : bits 0-4 owner (0 = nobody), bit 7 fallout
  *   water: bits 0-2 water body id (0 = lake or map frame: not navigable),
- *          bits 3-4 and 7 scratch for pathfinding
+ *          bits 3-4 and 7 scratch for pathfinding (navigable water only),
+ *          T_VOID with id 0: out-of-play land (OpenFront's impassable)
  * The outer frame is water, so the 4 neighbours of a land tile always exist. */
 typedef uint16_t tile_t;
 
@@ -25,6 +26,7 @@ typedef uint16_t tile_t;
 #define T_TERR 0x60
 #define T_FALL 0x80
 #define T_COMP 0x07
+#define T_VOID 0x08
 #define NO_TILE 0xFFFF
 #define MAP_MAX_H 512
 
@@ -163,12 +165,22 @@ typedef union {
         int8_t rel[MAXP];
         uint16_t allyUntil[MAXP]; /* tick/16 when alliance with i expires */
         char name[NATION_NAME_LEN];
+        uint8_t team;       /* 0 = none; not saved: teams_init() rebuilds it */
     };
     uint8_t size_[256];
 } player_t;
 #define PLAYER_BYTES (offsetof(player_t, name) + NATION_NAME_LEN)
+/* same team (a team is a permanent alliance: its allies bits are set too) */
+#define TEAMMATE(a, b) teammate(a, b)
+bool teammate(uint8_t a, uint8_t b);
 
 extern player_t g_pl[MAXP];
+/* &g_pl[p]: a call, smaller and faster than the library shift of the index */
+#ifdef HOST
+#define PL(p) (&g_pl[p])
+#else
+__attribute__((const)) player_t *PL(uint8_t p);
+#endif
 extern uint8_t g_nplayers; /* highest id in use */
 
 enum { SIZE_NORMAL, SIZE_LARGE };
@@ -183,6 +195,7 @@ typedef struct {
     uint8_t tribes;
     uint8_t goldMul;  /* index into g_mulQ8 */
     uint8_t troopMul; /* index into g_mulQ8 */
+    uint8_t teams;    /* 0 free for all, 1 purgatory (you against every bot), n >= 2 teams */
 } game_cfg_t;
 
 extern game_cfg_t g_cfg;
@@ -192,13 +205,14 @@ extern uint8_t g_L16;    /* linear scale * 16 */
 extern uint16_t g_landLeft; /* land tiles that are not fallout */
 extern uint8_t g_winner; /* 0 while running */
 extern uint8_t g_mirvs;
+extern uint8_t g_purgK;  /* purgatory: nations at the start (your growth multiplier), else 0 */
 
 extern const uint32_t g_bits[32];
 #define BIT(p) (g_bits[p])
 /* bit b of a 32-bit player mask, read as one byte: a variable 32-bit shift
  * is a slow library loop on the eZ80 */
 #define MASKBIT(m, b) ((((const uint8_t *)&(m))[g_bitLo[(uint8_t)(b)]] & g_bitMask[(uint8_t)(b)]) != 0)
-#define ALLIED(a, b) MASKBIT(g_pl[a].allies, b)
+#define ALLIED(a, b) MASKBIT(PL(a)->allies, b)
 #define MASKSET(m, b) (((uint8_t *)&(m))[g_bitLo[(uint8_t)(b)]] |= g_bitMask[(uint8_t)(b)])
 #define MASKCLR(m, b) (((uint8_t *)&(m))[g_bitLo[(uint8_t)(b)]] &= (uint8_t)~g_bitMask[(uint8_t)(b)])
 
@@ -362,6 +376,8 @@ bool near(tile_t a, tile_t b, uint8_t r);
 void ui_dirty(tile_t t);
 void ui_dirty_unit(tile_t t); /* a structure appeared / changed / vanished */
 void ui_event(uint8_t type, uint8_t a, uint8_t b);
+void ui_note(uint8_t p, uint8_t type, uint8_t a, uint8_t b); /* ui_event() if p is the player */
+bool refuse(uint8_t p, uint8_t ev); /* ui_note(p, ev, 0, 0); false */
 const uint8_t *plat_map_open(uint8_t idx, uint16_t *size); /* whole map file */
 void plat_map_tiles(const uint8_t *data, uint16_t ntiles, uint8_t comp);
 
@@ -412,12 +428,16 @@ void add_troops(uint8_t p, uint32_t n);
 void sub_troops(uint8_t p, uint32_t n);
 uint16_t land_pct10(uint8_t p);  /* share of the land in 0.1% */
 uint16_t land_pct100(uint8_t p); /* share of the land in 0.01% */
+uint16_t team_pct100(uint8_t p); /* the same for p's whole team */
+uint24_t team_tiles(uint8_t p);
+void teams_init(bool fresh);     /* team of each player (and their alliances when fresh) */
 uint16_t sim_checksum(void);
 #ifdef CF_SELFTEST
 uint16_t econ_selftest(void); /* assembly vs C: mismatches */
 #endif
 
 /* attack.c */
+void enclave_tables(void); /* for sim_tables() */
 bool attack_start(uint8_t att, uint8_t def, uint32_t troops, bool removeFromOwner);
 bool attack_start_at(uint8_t att, uint8_t def, uint32_t troops, tile_t land); /* landed boat */
 void attack_tick(void);

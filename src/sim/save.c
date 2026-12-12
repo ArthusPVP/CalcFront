@@ -10,10 +10,12 @@
 #include <stddef.h>
 #include "sim.h"
 
-static const char magic[4] = {'C', 'F', 'G', '1'};
+/* the last magic byte is '1' + the team mode: free-for-all saves are the
+ * same as before teams existed */
+static char magic[4] = {'C', 'F', 'G', '1'};
 
 typedef struct {
-    game_cfg_t cfg;
+    uint8_t cfg[offsetof(game_cfg_t, teams)]; /* game_cfg_t but its teams */
     uint32_t tick;
     uint16_t w, h, land, landLeft;
     uint8_t S, L16, winner, mirvs, nplayers, unHi, nAtk;
@@ -63,7 +65,7 @@ bool game_save(void)
     uint8_t v = 0xFF;
 
     memset(&c, 0, sizeof c);
-    c.cfg = g_cfg;
+    memcpy(c.cfg, &g_cfg, sizeof c.cfg);
     c.tick = g_tick;
     c.w = g_W;
     c.h = g_H;
@@ -77,14 +79,17 @@ bool game_save(void)
     c.unHi = g_unHi;
     for (i = 0; i < MAX_ATTACKS; i++) c.nAtk += g_at[i].active ? 1 : 0;
     rnd_get(c.rng);
+    magic[3] = (char)('1' + g_cfg.teams);
     if (!plat_save_write(magic, 4) || !plat_save_write(&c, sizeof c)) return false;
     for (i = 1; i <= g_nplayers; i++)
-        if (!plat_save_write(&g_pl[i], PLAYER_BYTES)) return false;
-    for (i = 0; i < MAX_ATTACKS; i++)
-        if (g_at[i].active && (!plat_save_write(&i, 1) || !plat_save_write(&g_at[i], ATK_LEN) ||
-                               /* a boat's attack keeps its own front */
-                               (g_at[i].active == 2 && !plat_save_write(g_at[i].ring, sizeof g_at[i].ring))))
+        if (!plat_save_write(PL(i), PLAYER_BYTES)) return false;
+    for (i = 0; i < MAX_ATTACKS; i++) {
+        const attack_t *a = &g_at[i];
+        if (a->active && (!plat_save_write(&i, 1) || !plat_save_write(a, ATK_LEN) ||
+                          /* a boat's attack keeps its own front */
+                          (a->active == 2 && !plat_save_write(a->ring, sizeof a->ring))))
             return false;
+    }
     for (i = 0; i < g_unHi; i++)
         if (!plat_save_write(&g_un[i], UNIT_BYTES)) return false;
 
@@ -129,13 +134,17 @@ bool game_load(uint8_t mapIdx)
     uint16_t t, run = 0, total;
     int16_t v = 0;
 
-    if (!plat_save_read(m, 4) || memcmp(m, magic, 4) || !plat_save_read(&c, sizeof c)) return false;
+    if (!plat_save_read(m, 4) || memcmp(m, magic, 3) || (uint8_t)(m[3] - '1') >= MAXP / 2 ||
+        !plat_save_read(&c, sizeof c))
+        return false;
+    magic[3] = m[3];
     if (!c.nplayers || c.nplayers >= MAXP || c.unHi > MAX_UNITS || c.nAtk > MAX_ATTACKS) return false;
-    if (!map_load_tiles(mapIdx, c.cfg.size)) return false;
+    if (!map_load_tiles(mapIdx, c.cfg[offsetof(game_cfg_t, size)])) return false;
     if (g_W != c.w || g_H != c.h || g_mi.land != c.land) return false; /* not the same map */
     g_mapClean = false;
 
-    g_cfg = c.cfg;
+    memcpy(&g_cfg, c.cfg, sizeof c.cfg);
+    g_cfg.teams = (uint8_t)(m[3] - '1');
     g_cfg.map = mapIdx;
     g_tick = c.tick;
     g_landLeft = c.landLeft;
@@ -148,17 +157,21 @@ bool game_load(uint8_t mapIdx)
 
     memset(g_pl, 0, sizeof g_pl);
     for (i = 1; i <= g_nplayers; i++)
-        if (!plat_save_read(&g_pl[i], PLAYER_BYTES)) return false;
+        if (!plat_save_read(PL(i), PLAYER_BYTES)) return false;
+    teams_init(false); /* the alliances were saved */
     memset(g_at, 0, sizeof g_at);
     for (i = 0; i < c.nAtk; i++) {
         uint8_t k;
-        if (!plat_save_read(&k, 1) || k >= MAX_ATTACKS || !plat_save_read(&g_at[k], ATK_LEN)) return false;
-        if (g_at[k].active == 2) { /* a boat's attack: its own front was saved */
-            if (!plat_save_read(g_at[k].ring, sizeof g_at[k].ring)) return false;
+        attack_t *a;
+        if (!plat_save_read(&k, 1) || k >= MAX_ATTACKS) return false;
+        a = &g_at[k];
+        if (!plat_save_read(a, ATK_LEN)) return false;
+        if (a->active == 2) { /* a boat's attack: its own front was saved */
+            if (!plat_save_read(a->ring, sizeof a->ring)) return false;
             continue;
         }
-        g_at[k].head = g_at[k].count = 0; /* rescan the front on the next tick */
-        g_at[k].rescan = 1;
+        a->head = a->count = 0; /* rescan the front on the next tick */
+        a->rescan = 1;
     }
     memset(g_un, 0, sizeof g_un);
     g_unHi = c.unHi;

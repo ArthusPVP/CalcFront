@@ -2,6 +2,18 @@
 #include "sim.h"
 
 player_t g_pl[MAXP];
+#ifndef HOST
+player_t *PL(uint8_t p)
+{
+    union {
+        uint24_t v;
+        uint8_t b[3];
+    } u;
+    u.v = 0;
+    u.b[1] = p;
+    return (player_t *)((uint8_t *)g_pl + u.v);
+}
+#endif
 uint8_t g_nplayers;
 game_cfg_t g_cfg;
 uint24_t g_tick;
@@ -9,6 +21,7 @@ uint8_t g_S, g_L16;
 uint16_t g_landLeft;
 uint8_t g_winner;
 uint8_t g_mirvs;
+uint8_t g_purgK;
 
 const uint16_t g_mulQ8[N_MULS] = {128, 256, 384, 512, 768, 1280};
 
@@ -78,7 +91,7 @@ __attribute__((used)) uint32_t troop_mul(uint32_t t)
 
 bool can_trade(uint8_t a, uint8_t b)
 {
-    return !MASKBIT(g_pl[a].embargo, b) && !MASKBIT(g_pl[b].embargo, a);
+    return !MASKBIT(PL(a)->embargo, b) && !MASKBIT(PL(b)->embargo, a);
 }
 
 #define TROOP_CAP 60000000UL
@@ -92,8 +105,9 @@ void calc_max_c(player_t *pl)
     uint16_t lg = fx_log2(n); /* log2(0) = log2(1) = 0 */
     uint32_t m;
     int16_t l;
-    /* 2 * (n^0.6 * 1000 + 50000) + cities */
-    e = (uint24_t)fx_exp2((int16_t)((((uint24_t)lg * 154) >> 8) + 2048)); /* Q8 */
+    /* 2 * (n^0.6 * 1000 / 3 + 50000) + cities: OpenFront's cap with the land
+     * term cut by 3 (issue #24), the 1/3 as 2^-406/256 in the exponent */
+    e = (uint24_t)fx_exp2((int16_t)((((uint24_t)lg * 154) >> 8) + 2048 - 406)); /* Q8 */
     /* (e * 125) >> 5 with e = 32a + b: 125a + (125b >> 5), < 2^24 */
     m = 2 * ((uint32_t)((e >> 5) * 125 + ((((uint8_t)e & 31) * 125) >> 5)) + 50000);
     if (pl->cityLv) m += (uint32_t)pl->cityLv * 250000;
@@ -122,14 +136,14 @@ void calc_max_c(player_t *pl)
 
 void add_troops(uint8_t p, uint32_t n)
 {
-    player_t *pl = &g_pl[p];
+    player_t *pl = PL(p);
     pl->troops += n;
     if (pl->troops > TROOP_CAP) pl->troops = TROOP_CAP;
 }
 
 void sub_troops(uint8_t p, uint32_t n)
 {
-    player_t *pl = &g_pl[p];
+    player_t *pl = PL(p);
     pl->troops = pl->troops > n ? pl->troops - n : 0;
 }
 
@@ -147,7 +161,55 @@ uint16_t land_pct100(uint8_t p)
         pctMul = pctLand ? (10000UL << 16) / pctLand : 0;
     }
     /* tiles <= g_landLeft, so tiles * pctMul <= 10000 << 16: no overflow */
-    return (uint16_t)(((uint32_t)g_pl[p].tiles * pctMul + 0x8000) >> 16);
+    return (uint16_t)(((uint32_t)PL(p)->tiles * pctMul + 0x8000) >> 16);
+}
+
+bool teammate(uint8_t a, uint8_t b)
+{
+    uint8_t t = PL(a)->team;
+    return t && t == PL(b)->team;
+}
+
+/* tiles of p and its teammates */
+uint24_t team_tiles(uint8_t p)
+{
+    uint24_t n = 0;
+    uint8_t q;
+    if (!PL(p)->team) return PL(p)->tiles; /* free for all: no loop in the win check */
+    for (q = 1; q <= g_nplayers; q++)
+        if (q == p || TEAMMATE(p, q)) n += PL(q)->tiles;
+    return n;
+}
+
+uint16_t team_pct100(uint8_t p)
+{
+    land_pct100(p); /* refreshes pctMul */
+    return (uint16_t)(((uint32_t)team_tiles(p) * pctMul + 0x8000) >> 16);
+}
+
+/* Teams are dealt in player order (the nations were placed in a random
+ * order): team (p - 1) % n + 1, so you are in team 1; tribes are in none.
+ * Purgatory: you are team 1, every bot (tribes too) team 2. Teammates are
+ * allied for good (diplo.c never ends nor breaks it). */
+void teams_init(bool fresh)
+{
+    uint8_t p, q, n = g_cfg.teams, k = 0;
+    player_t *pl = PL(1);
+    for (p = 1; p <= g_nplayers; p++, pl++) {
+        uint8_t t = 0;
+        if (n == 1) {
+            t = 2;
+            if (p == HUMAN) t = 1;
+            else k += pl->type == PT_NATION;
+        } else if (n && pl->type != PT_TRIBE)
+            t = (uint8_t)((p - 1) % n + 1);
+        pl->team = t;
+    }
+    g_purgK = n == 1 && !k ? 1 : k;
+    if (fresh)
+        for (p = 1; p <= g_nplayers; p++)
+            for (q = 1; q <= g_nplayers; q++)
+                if (p != q && teammate(p, q)) MASKSET(PL(p)->allies, q);
 }
 
 uint16_t land_pct10(uint8_t p) { return (uint16_t)((land_pct100(p) + 5) / 10); }
@@ -162,7 +224,7 @@ uint16_t sim_checksum(void)
         b += a;
     }
     for (p = 1; p <= g_nplayers; p++) {
-        a += (uint8_t)g_pl[p].troops ^ (uint8_t)g_pl[p].gold;
+        a += (uint8_t)PL(p)->troops ^ (uint8_t)PL(p)->gold;
         b += a;
     }
     return (uint16_t)(b << 8 | a);
@@ -171,7 +233,7 @@ uint16_t sim_checksum(void)
 uint8_t add_player(uint8_t type, const char *name)
 {
     uint8_t p = ++g_nplayers;
-    player_t *pl = &g_pl[p];
+    player_t *pl = PL(p);
     memset(pl, 0, sizeof *pl);
     pl->type = type;
     pl->ratio = 20;
@@ -223,7 +285,7 @@ bool can_spawn_at(tile_t t)
 
 bool game_spawn(uint8_t p, tile_t t)
 {
-    player_t *pl = &g_pl[p];
+    player_t *pl = PL(p);
     int8_t dx, dy;
     uint16_t x = tx(t), y = ty(t);
     if (!can_spawn_at(t)) return false;
@@ -252,9 +314,9 @@ static tile_t free_spot_near(tile_t t)
     if (can_spawn_at(t)) return t;
     for (r = 2; r < 14; r += 2)
         for (tries = 0; tries < 12; tries++) {
-            int16_t x = (int16_t)(cx + rnd_n(2 * r + 1) - r);
-            int16_t y = (int16_t)(cy + rnd_n(2 * r + 1) - r);
-            if (x > 0 && y > 0 && x < (int16_t)g_W && y < (int16_t)g_H &&
+            int x = cx + rnd_n(2 * r + 1) - r;
+            int y = cy + rnd_n(2 * r + 1) - r;
+            if (x > 0 && y > 0 && x < (int)g_W && y < (int)g_H &&
                 can_spawn_at(TILE(x, y)))
                 return TILE(x, y);
         }
@@ -263,7 +325,8 @@ static tile_t free_spot_near(tile_t t)
 
 void game_place_ai(void)
 {
-    uint8_t order[MAX_MAP_NATIONS], i, n = g_mi.nnations, placed = 0;
+    static uint8_t order[MAX_MAP_NATIONS];
+    uint8_t i, n = g_mi.nnations, placed = 0;
     char nm[NATION_NAME_LEN];
     for (i = 0; i < n; i++) order[i] = i;
     for (i = n; i > 1; i--) {
@@ -294,15 +357,16 @@ void game_place_ai(void)
         game_spawn(p, t);
         placed++;
     }
+    teams_init(true);
 }
 
 void kill_player(uint8_t p, uint8_t killer)
 {
-    player_t *pl = &g_pl[p];
+    player_t *pl = PL(p);
     uint8_t i;
     if (!pl->alive) return;
     pl->alive = 0;
-    if (killer && g_pl[killer].alive) g_pl[killer].gold += pl->gold;
+    if (killer && PL(killer)->alive) PL(killer)->gold += pl->gold;
     pl->gold = 0;
     pl->troops = 0;
     pl->growth = 0;
@@ -310,11 +374,12 @@ void kill_player(uint8_t p, uint8_t killer)
     attacks_drop_player(p);
     units_drop_player(p);
     for (i = 1; i <= g_nplayers; i++) {
-        MASKCLR(g_pl[i].allies, p);
-        MASKCLR(g_pl[i].nbrs, p);
-        MASKCLR(g_pl[i].reqFrom, p);
-        if (g_pl[i].target == p) g_pl[i].target = 0;
-        if (g_pl[i].aiEnemy == p) g_pl[i].aiEnemy = 0;
+        player_t *o = PL(i);
+        MASKCLR(o->allies, p);
+        MASKCLR(o->nbrs, p);
+        MASKCLR(o->reqFrom, p);
+        if (o->target == p) o->target = 0;
+        if (o->aiEnemy == p) o->aiEnemy = 0;
     }
     pl->allies = 0;
     ui_event(EV_DEAD, p, killer);
@@ -325,6 +390,7 @@ void kill_player(uint8_t p, uint8_t killer)
 __attribute__((used)) void econ_grow_c(player_t *pl)
 {
     uint32_t T = pl->troops, M = pl->maxTroops;
+    uint8_t k = pl == PL(HUMAN) && g_purgK ? g_purgK : 1; /* purgatory: you grow k times faster */
     pl->growth = 0;
     if (T >= M) {
         if (T > M) pl->troops = T - ((T - M) >> 5) - 1;
@@ -334,7 +400,7 @@ __attribute__((used)) void econ_grow_c(player_t *pl)
         uint8_t r8 = (uint8_t)((M - T) / ((M >> 8) + 1));
         /* with a troop multiplier everything scales by m: grow as the
          * unscaled game would, then scale the result */
-        uint16_t m = g_mulQ8[g_cfg.troopMul];
+        uint16_t m = g_mulQ8[g_cfg.troopMul] * k; /* <= 1280 * 30: fits */
         /* x^0.73 < 2^24 for any 32-bit x */
         uint32_t a, add = 10 + ((uint24_t)fx_pow(m == 256 ? T : (T / m) << 8, 187) >> 2);
         add = mulq8(add, r8);
@@ -347,12 +413,12 @@ __attribute__((used)) void econ_grow_c(player_t *pl)
             add = d >= DIFF_HARD ? add + g : g;
         }
         /* add one, at most up to max */
-        a = troop_mul(add) + 1;
+        a = (add >> 8) * m + (((add & 255) * m) >> 8) + 1; /* troop_mul(), with m */
         if (a > M - T) a = M - T;
         pl->troops = T + a;
         pl->growth = a;
     }
-    pl->gold += gold_mul(pl->type == PT_TRIBE ? 50 : 100);
+    pl->gold += gold_mul(pl->type == PT_TRIBE ? 50 : 100) * k;
 }
 
 /* every 16 ticks: new troop cap, traitor status and grudges fade (1 point
@@ -360,20 +426,27 @@ __attribute__((used)) void econ_grow_c(player_t *pl)
 static void econ_slow(player_t *pl)
 {
     PROF(2, calc_max(pl));
+    if (pl == PL(HUMAN) && g_purgK) {
+        uint32_t m = pl->maxTroops * g_purgK;
+        pl->maxTroops = m > TROOP_CAP ? TROOP_CAP : m;
+    }
     if (pl->traitor) pl->traitor = pl->traitor > 16 ? pl->traitor - 16 : 0;
     econ_fade(pl->rel + 1);
 }
 
 void game_tick(void)
 {
-    player_t *pl = &g_pl[1];
+    player_t *pl = PL(1);
     uint8_t p;
     PERF_START();
     g_tick++;
     for (p = 1; p <= g_nplayers; p++, pl++)
         if (pl->alive) {
             if ((((uint8_t)g_tick + p) & 15) == 0) econ_slow(pl);
-            econ_grow(pl);
+            if (p == HUMAN && g_purgK)
+                econ_grow_c(pl); /* the assembly knows no purgatory */
+            else
+                econ_grow(pl);
         }
     PERF_ADD(0);
     attack_tick();
@@ -385,10 +458,18 @@ void game_tick(void)
     ai_tick();
     PERF_ADD(3);
     if ((g_tick & 15) == 7) diplo_tick();
+    /* 80% of the land wins, for a player or a whole team: the winner is
+     * then you if it is your team, else its biggest member. A purgatory win
+     * is g_winner == HUMAN with g_cfg.teams == 1 (the bots, who own most of
+     * the map from the start, only win by killing you). */
     if ((g_tick & 31) == 0 && !g_winner) {
+        uint8_t w = 0;
         for (p = 1; p <= g_nplayers; p++)
-            if (g_pl[p].alive && (uint24_t)g_pl[p].tiles * 5 >= (uint24_t)g_landLeft * 4)
-                g_winner = p;
+            if (PL(p)->alive && (g_cfg.teams != 1 || p == HUMAN) &&
+                team_tiles(p) * 5 >= (uint24_t)g_landLeft * 4 &&
+                (!w || PL(p)->tiles > PL(w)->tiles))
+                w = p;
+        g_winner = w && TEAMMATE(w, HUMAN) ? HUMAN : w;
     }
     PERF_ADD(11);
 }
@@ -429,7 +510,7 @@ uint16_t econ_selftest(void)
         g_S = (uint8_t)(12 + rnd_n(29));
         for (p = 1; p <= g_nplayers; p++) {
             uint32_t r = (uint32_t)rnd() << 16 | rnd();
-            memcpy(s, &g_pl[p], sizeof *s);
+            memcpy(s, PL(p), sizeof *s);
             if (k) {
                 s->type = (uint8_t)(1 + rnd_n(3));
                 s->maxTroops = r >> (k % 13);

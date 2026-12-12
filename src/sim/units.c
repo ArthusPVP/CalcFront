@@ -29,6 +29,17 @@ void nuke_radius(uint8_t type, uint8_t *inner, uint8_t *outer)
     }
 }
 
+void ui_note(uint8_t p, uint8_t type, uint8_t a, uint8_t b)
+{
+    if (p == HUMAN) ui_event(type, a, b);
+}
+
+bool refuse(uint8_t p, uint8_t ev)
+{
+    ui_note(p, ev, 0, 0);
+    return false;
+}
+
 uint8_t g_unHi; /* every unit lives below this index */
 
 /* recount() is skipped while nothing it counts has changed: set by every
@@ -64,11 +75,11 @@ void del_unit(unit_t *u)
 {
     if (IS_STRUCT(u->type)) {
         st_set(u->pos, false);
-        if (u->type == U_CITY && BUILT(u)) g_pl[u->owner].cityLv -= u->level;
+        if (u->type == U_CITY && BUILT(u)) PL(u->owner)->cityLv -= u->level;
         if (IS_STATIONABLE(u->type)) rail_mark_dirty();
         ui_dirty_unit(u->pos);
     }
-    if (u->type == U_BOAT && g_pl[u->owner].boats) g_pl[u->owner].boats--;
+    if (u->type == U_BOAT && PL(u->owner)->boats) PL(u->owner)->boats--;
     if (u->type < NCOUNT) g_unChanged = 1;
     path_release(u->path);
     u->path = 0xFF;
@@ -293,7 +304,7 @@ bool can_build(uint8_t p, uint8_t type, tile_t t)
         uint16_t y = ty(t), x = (uint16_t)(t - g_rowStart[y]);
         uint16_t r2 = (uint16_t)r * r;
         for (i = 0; i < nSt; i++) {
-            int16_t dx = (int16_t)(stX[i] - x), dy = (int16_t)(stY[i] - y);
+            int dx = stX[i] - x, dy = stY[i] - y;
             if (dx < 0) dx = -dx;
             if (dy < 0) dy = -dy;
             if (dx <= r && dy <= r && (uint16_t)(dx * dx + dy * dy) <= r2) return false;
@@ -304,18 +315,12 @@ bool can_build(uint8_t p, uint8_t type, tile_t t)
 
 bool build(uint8_t p, uint8_t type, tile_t t)
 {
-    player_t *pl = &g_pl[p];
+    player_t *pl = PL(p);
     uint32_t cost = unit_cost(p, type);
     unit_t *u;
     bool up;
-    if (!can_build(p, type, t)) {
-        if (p == HUMAN) ui_event(EV_BADSPOT, 0, 0);
-        return false;
-    }
-    if (pl->gold < cost) {
-        if (p == HUMAN) ui_event(EV_NOGOLD, 0, 0);
-        return false;
-    }
+    if (!can_build(p, type, t)) return refuse(p, EV_BADSPOT);
+    if (pl->gold < cost) return refuse(p, EV_NOGOLD);
     up = type != U_WARSHIP && has_struct(t);
     if (type == U_WARSHIP) {
         if (!warship_spawn(p, t)) return false;
@@ -349,14 +354,14 @@ void unit_on_conquer(tile_t t, uint8_t newOwner)
     }
     u = &g_un[i];
     if (u->owner == newOwner) return;
-    if (u->owner == HUMAN) ui_event(EV_LOST_UNIT, u->type, newOwner);
+    ui_note(u->owner, EV_LOST_UNIT, u->type, newOwner);
     if (u->type == U_POST || !BUILT(u)) {
         del_unit(u);
         return;
     }
     if (u->type == U_CITY) {
-        g_pl[u->owner].cityLv -= u->level;
-        g_pl[newOwner].cityLv += u->level;
+        PL(u->owner)->cityLv -= u->level;
+        PL(newOwner)->cityLv += u->level;
     }
     u->owner = newOwner;
     g_unChanged = 1;
@@ -384,11 +389,16 @@ int16_t find_silo(uint8_t p)
 
 bool launch_nuke(uint8_t p, uint8_t type, tile_t target)
 {
-    player_t *pl = &g_pl[p];
+    player_t *pl = PL(p);
     uint32_t cost = unit_cost(p, type);
     uint8_t i, victim;
     unit_t *silo = 0, *u;
     uint16_t bd = 0xFFFF, d;
+    victim = IS_LAND(g_map[target]) ? OWNER_OF(target) : 0;
+    if (victim && victim != p && TEAMMATE(p, victim)) { /* never on a teammate */
+        if (p == HUMAN) ui_event(EV_BADSPOT, 0, 0);
+        return false;
+    }
     for (i = 0; i < g_unHi; i++) {
         unit_t *s = &g_un[i];
         if (s->type == U_SILO && s->owner == p && BUILT(s) && !s->timer) {
@@ -399,14 +409,8 @@ bool launch_nuke(uint8_t p, uint8_t type, tile_t target)
             }
         }
     }
-    if (!silo) {
-        if (p == HUMAN) ui_event(EV_NOSILO, 0, 0);
-        return false;
-    }
-    if (pl->gold < cost) {
-        if (p == HUMAN) ui_event(EV_NOGOLD, 0, 0);
-        return false;
-    }
+    if (!silo) return refuse(p, EV_NOSILO);
+    if (pl->gold < cost) return refuse(p, EV_NOGOLD);
     u = new_unit(type, p, silo->pos);
     if (!u) return false;
     pl->gold -= cost;
@@ -417,11 +421,10 @@ bool launch_nuke(uint8_t p, uint8_t type, tile_t target)
     u->timer2 = d;
     silo->timer = 75;
     if (type == U_MIRV) g_mirvs++;
-    victim = IS_LAND(g_map[target]) ? OWNER_OF(target) : 0;
     u->aux = victim;
     if (victim && victim != p) {
         rel_add(victim, p, -100);
-        if (victim == HUMAN) ui_event(EV_NUKE_IN, p, type);
+        ui_note(victim, EV_NUKE_IN, p, type);
         if (ALLIED(p, victim)) ally_break(p, victim);
     }
     return true;
@@ -429,17 +432,17 @@ bool launch_nuke(uint8_t p, uint8_t type, tile_t target)
 
 static void blast(tile_t c, uint8_t rin, uint8_t rout, uint8_t by)
 {
-    int16_t x, y, cx = (int16_t)tx(c), cy = (int16_t)ty(c);
+    int x, y, cx = (int)tx(c), cy = (int)ty(c);
     uint16_t in2 = (uint16_t)rin * rin, out2 = (uint16_t)rout * rout;
     uint8_t i;
     unit_t *u;
     for (y = cy - rout; y <= cy + rout; y++) {
-        if (y < 1 || y >= (int16_t)g_H - 1) continue;
+        if (y < 1 || y >= (int)g_H - 1) continue;
         for (x = cx - rout; x <= cx + rout; x++) {
             uint16_t d2;
             tile_t t;
             uint8_t b, o;
-            if (x < 1 || x >= (int16_t)g_W - 1) continue;
+            if (x < 1 || x >= (int)g_W - 1) continue;
             d2 = (uint16_t)((x - cx) * (x - cx) + (y - cy) * (y - cy));
             if (d2 > out2 || (d2 > in2 && (rnd() & 1))) continue;
             t = TILE(x, y);
@@ -447,7 +450,7 @@ static void blast(tile_t c, uint8_t rin, uint8_t rout, uint8_t by)
             if (!IS_LAND(b)) continue;
             o = b & T_OWNER;
             if (o) {
-                player_t *v = &g_pl[o];
+                player_t *v = PL(o);
                 uint32_t tr = v->troops;
                 /* (24-bit division when it fits: the 32-bit one is a slow call) */
                 sub_troops(o, FITS24(tr) ? (uint24_t)tr / (uint24_t)(v->tiles + 1u) : tr / (v->tiles + 1u));
@@ -491,7 +494,7 @@ static unit_t *sam_cover(tile_t pos, uint8_t by, uint8_t victim)
 static void mirv_warhead(unit_t *u)
 {
     uint8_t rin, rout, victim = u->aux;
-    player_t *v = &g_pl[victim];
+    player_t *v = PL(victim);
     nuke_radius(U_MIRV, &rin, &rout);
     while (u->level && u->dist) {
         tile_t t;
@@ -582,8 +585,8 @@ void units_tick(void)
 #endif
         rcTick = g_tick;
     }
-    for (i = 1; i <= g_nplayers; i++) g_pl[i].nPost = 0;
-    for (i = 0; i < nPosts; i++) g_pl[postOwn[i]].nPost++;
+    for (i = 1; i <= g_nplayers; i++) PL(i)->nPost = 0;
+    for (i = 0; i < nPosts; i++) PL(postOwn[i])->nPost++;
     /* the units that need more than a timer counted down */
     ut_cnt[0] = ut_cnt[1] = 0;
     for (i = units_next(0); i < g_unHi; i = units_next((uint8_t)(i + 1))) {
@@ -599,7 +602,7 @@ void units_tick(void)
                 if (--u->timer == 0 && !BUILT(u)) {
                     u->hp = 1;
                     g_unChanged = 1;
-                    if (u->type == U_CITY) g_pl[u->owner].cityLv += u->level;
+                    if (u->type == U_CITY) PL(u->owner)->cityLv += u->level;
                     if (IS_STATIONABLE(u->type)) rail_mark_dirty();
                     ui_dirty_unit(u->pos);
                 }
@@ -672,6 +675,10 @@ static void st_mess(uint16_t round, uint8_t *from, tile_t *t)
         if (!(rnd() & 7)) un_nSt = (uint8_t)rnd_n(MAX_UNITS + 1);
     }
     *from = (uint8_t)((rnd() & 7) ? rnd_n(g_unHi + 1u) : rnd_n(256));
+    if (!(round & 7) && *from < g_unHi) { /* a timer running out, which a game may lack */
+        g_un[*from].type = U_CITY;
+        g_un[*from].timer = 1;
+    }
     ut_cnt[0] = (uint8_t)rnd();
     ut_cnt[1] = (uint8_t)rnd();
     for (k = 0; k < 8; k++) {

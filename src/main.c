@@ -12,6 +12,10 @@
  * the structure bitmap */
 uint8_t *g_map = (uint8_t *)0xD52C00;
 uint8_t *g_stbits = (uint8_t *)0xD62C00;
+#ifndef CF_VERSION /* set by the makefile from git */
+#define CF_VERSION "dev"
+#endif
+
 /* large scratch buffers live in a temporary RAM variable: static RAM is full */
 sim_mem_t *g_mem;
 #define TMP_VAR "CFTMP"
@@ -118,25 +122,32 @@ static void keys_wait_release(void)
     memset(hold, 0, sizeof hold);
 }
 
-static uint8_t wait_key(void)
+/* the next key pressed */
+static uint8_t wait_press(void)
 {
     uint8_t i;
     keys_wait_release();
     for (;;) {
         keys_scan();
         for (i = 0; i < K_COUNT; i++)
-            if (HIT(i)) {
-                /* let go first: the key must not also count in the screen
-                 * we return to */
-                keys_wait_release();
-                return i;
-            }
+            if (HIT(i)) return i;
     }
 }
 
+static uint8_t wait_key(void)
+{
+    uint8_t k = wait_press();
+    /* let go first: the key must not also count in the screen we return to */
+    keys_wait_release();
+    return k;
+}
+
+/* v + 1 or v - 1, from 0 to n - 1 and round */
+static uint8_t cycle(uint8_t v, uint8_t n, bool up) { return (uint8_t)((v + (up ? 1 : n - 1)) % n); }
+
 /* ------------------------------------------------------------------ maps --- */
-#define MAX_MAPS 20
-static char mapNames[MAX_MAPS][9];
+#define MAX_MAPS 32
+static char mapNames[MAX_MAPS + 1][9]; /* + the tutorial's, at nMaps */
 static uint8_t nMaps;
 
 static void find_maps(void)
@@ -145,6 +156,7 @@ static void find_maps(void)
     char *name;
     nMaps = 0;
     while ((name = ti_Detect(&vat, "CFM2")) && nMaps < MAX_MAPS) {
+        if (!strcmp(name, "CFTUTOR")) continue;
         strncpy(mapNames[nMaps], name, 8);
         mapNames[nMaps][8] = 0;
         if (nMaps && !strcmp(name, "CFWORLD")) {
@@ -154,13 +166,14 @@ static void find_maps(void)
         }
         nMaps++;
     }
+    strcpy(mapNames[nMaps], "CFTUTOR");
 }
 
 const uint8_t *plat_map_open(uint8_t idx, uint16_t *size)
 {
     uint8_t h;
     const uint8_t *p;
-    if (idx >= nMaps) return 0;
+    if (idx > nMaps) return 0;
     h = ti_Open(mapNames[idx], "r");
     if (!h) return 0;
     p = ti_GetDataPtr(h);
@@ -188,7 +201,8 @@ static uint8_t reqPlayer;
 static clock_t reqUntil;
 #define REQ_TIME (CLOCKS_PER_SEC * 20)
 
-enum { M_MAIN, M_BUILD, M_BUILD2, M_NUKE, M_MORE, M_DIPLO, M_SHIP, M_REQ, M_SPAWN, M_PAUSE, M_END };
+enum { M_MAIN, M_BUILD, M_BUILD2, M_NUKE, M_MORE, M_DIPLO, M_SHIP, M_REQ, M_SPAWN, M_PAUSE, M_END,
+       M_WATER /* the keys of M_BUILD with the cursor on water */ };
 static uint8_t menu, menuBack;
 #ifndef CF_PERF
 #define PROF_BOOT(i, stmt) stmt
@@ -368,25 +382,33 @@ static void set_menu(uint8_t m)
     }
 }
 
-/* Messages for each event, EV_ATTACKED onward: %a = name of player a,
- * %u = unit type a, %t = " to " + name of b if b. Only what needs the player's
+/* back on the map from a full-screen page */
+static void map_redraw(void)
+{
+    gfx_FillScreen(C_BLACK);
+    hud_invalidate();
+    hud_top();
+    infoDirty = keysDirty = true;
+}
+
+/* Messages for each event, EV_ATTACKED onward, as s_fmt formats: %s = name
+ * of player a (EV_LOST_UNIT: of unit type a), then " to " + name of b if b. Only what needs the player's
  * attention: no trade income, finished buildings or naval small talk. */
 static const char *const evText[] = {
-    "%a attacks you!", "%a was eliminated", "%a wants an alliance", "%a is now your ally",
-    "%a refused", "Alliance ended: %a", "%a betrayed you!", "NUKE incoming from %a",
-    "%a landed on your coast!", "Nuke intercepted by SAM", "%u lost%t", "Not enough gold",
+    "%s attacks you!", "%s was eliminated", "%s wants an alliance", "%s is now your ally",
+    "%s refused", "Alliance ended: %s", "%s betrayed you!", "NUKE incoming from %s",
+    "%s landed on your coast!", "Nuke intercepted by SAM", "%s lost%s%s", "Not enough gold",
     "Cannot build here", "No missile silo ready", "No sea route", "Not enough troops",
-    "Already 3 boats at sea", "%a countered your attack!", "You stopped %a's attack"};
+    "Already 3 boats at sea", "%s countered your attack!", "You stopped %s's attack"};
 static const uint8_t evColor[] = {C_RED,   C_YELLOW, C_CYAN,  C_GREEN, C_WHITE, C_YELLOW, C_RED,
                                   C_RED,   C_RED,    C_CYAN,  C_RED,   C_WHITE, C_WHITE,  C_WHITE,
                                   C_WHITE, C_WHITE,  C_WHITE, C_RED,   C_GREEN};
 
 void ui_event(uint8_t type, uint8_t a, uint8_t b)
 {
-    char buf[48], *p = buf;
-    const char *f;
+    char buf[48];
     if (type < EV_ATTACKED || type > EV_STOPPED) return;
-    f = evText[type - EV_ATTACKED];
+    if (type == EV_DEAD && b == HUMAN) stats_add(ST_KILLS, 1);
     if (type == EV_DEAD && (a == HUMAN || (g_pl[a].type == PT_TRIBE && b != HUMAN))) return;
     if (type == EV_LOST_UNIT && a == U_TRADE) return; /* trade ships come and go */
     if (type == EV_ALLY_REQ) {
@@ -397,30 +419,38 @@ void ui_event(uint8_t type, uint8_t a, uint8_t b)
             set_menu(M_REQ);
         }
     }
-    for (; *f; f++) {
-        if (*f != '%') {
-            *p++ = *f;
-            continue;
-        }
-        switch (*++f) {
-        case 'a': p = s_cat(p, g_pl[a].name); break;
-        case 'u': p = s_cat(p, unitNames[a]); break;
-        default:
-            if (b) {
-                p = s_cat(p, " to ");
-                p = s_cat(p, g_pl[b].name);
-            }
-        }
-    }
-    *p = 0;
+    s_fmt(buf, evText[type - EV_ATTACKED], type == EV_LOST_UNIT ? unitNames[a] : g_pl[a].name, b ? " to " : "",
+          b ? g_pl[b].name : "");
     msg(buf, evColor[type - EV_ATTACKED]);
 }
 
 /* ---------------------------------------------------------------- hud bits --- */
+/* bit b of a player mask, as MASKBIT; MY_ALLY: allied with you */
+static bool mbit(const uint32_t *m, uint8_t b) { return MASKBIT(*m, b); }
+#define MY_ALLY(b) mbit(&g_pl[HUMAN].allies, b)
+
+static tile_t cur_tile(void) { return TILE(curx, cury); }
+
+static bool on_water(void) { return !IS_LAND(g_map[cur_tile()]); }
+
+/* owner of the land under the cursor, 0 on water or free land */
+static uint8_t owner_at_cursor(void)
+{
+    uint8_t b = g_map[cur_tile()];
+    return IS_LAND(b) ? (b & T_OWNER) : 0;
+}
+
+/* the cursor stays off the map's edge rows and columns */
+static void cursor_set(int x, int y)
+{
+    curx = (uint16_t)(x < 1 ? 1 : x > (int)g_W - 2 ? (int)g_W - 2 : x);
+    cury = (uint16_t)(y < 1 ? 1 : y > (int)g_H - 2 ? (int)g_H - 2 : y);
+}
+
 /* own warship near the cursor, or -1 */
 static int16_t own_ship_at_cursor(void)
 {
-    return ship_near(TILE(curx, cury), zoom >= 4 ? 1 : (zoom == 2 ? 2 : 4), U_WARSHIP, HUMAN);
+    return ship_near(cur_tile(), zoom >= 4 ? 1 : (zoom == 2 ? 2 : 4), U_WARSHIP, HUMAN);
 }
 
 /* the info line under the map: what the cursor is on (pro mode adds
@@ -428,33 +458,16 @@ static int16_t own_ship_at_cursor(void)
 static void cursor_info(void)
 {
     char buf[56], clock_[12], *p = buf;
-    tile_t t = TILE(curx, cury);
+    tile_t t = cur_tile();
     uint8_t b = g_map[t], col = C_DIM, k;
     int16_t s = -1;
-    static const char *const terr[] = {"", "plains", "highland", "mountain"};
+    static const char *const terr[] = {", ", ", plains", ", highland", ", mountain"};
+    static const uint8_t ships[3] = {U_WARSHIP, U_BOAT, U_TRADE};
 
-    *p = 0;
+    *p = *clock_ = 0;
     if (proMode) s_time(clock_, g_tick / 10);
-    {
-        /* one pass over the units: warships first, then boats, then trade
-         * ships, the closest within reach */
-        static const uint8_t rank[3] = {1, 2, 0}; /* boat, trade ship, warship */
-        uint8_t r = zoom >= 4 ? 0 : 1, br = 3;
-        uint16_t bd = 0xFFFF;
-        for (k = 0; k < g_unHi; k++) {
-            const unit_t *u = &g_un[k];
-            uint8_t rk;
-            uint16_t d;
-            if (!IS_SHIP(u->type)) continue;
-            rk = rank[u->type - U_BOAT];
-            if (rk > br) continue;
-            d = mdist(u->pos, t);
-            if (d > r || (rk == br && d >= bd)) continue;
-            br = rk;
-            bd = d;
-            s = k;
-        }
-    }
+    /* warships first, then boats, then trade ships, the closest within reach */
+    for (k = 0; k < 3 && s < 0; k++) s = ship_near(t, zoom >= 4 ? 0 : 1, ships[k], 0xFF);
     if (s >= 0) {
         const unit_t *u = &g_un[s];
         p = s_fmt(p, "%s - %s", unitNames[u->type], g_pl[u->owner].name);
@@ -464,11 +477,11 @@ static void cursor_info(void)
             s_cat(p, " (captured)");
         else if (u->type == U_WARSHIP && proMode) {
             p = s_fmt(p, " %n%%", (uint32_t)u->hp * 100 / WS_MAXHP(u));
-            if (u->level) s_fmt(p, " vet %n", (uint32_t)u->level);
+            if (u->level) s_fmt(p, " vet %d", (unsigned)u->level);
         }
         col = u->owner == HUMAN ? C_GREEN : C_WHITE;
     } else if (!IS_LAND(b)) {
-        if (proMode) s_cat(p, (b & T_COMP) ? "Sea" : "Lake");
+        if (proMode && !(b & T_VOID)) s_cat(p, (b & T_COMP) ? "Sea" : "Lake");
     } else {
         static const char *const tag[] = {"", " ally", " tribe", " at war"};
         static const uint8_t tagCol[] = {C_WHITE, C_CYAN, C_WHITE, C_RED};
@@ -478,26 +491,25 @@ static void cursor_info(void)
             const unit_t *u = &g_un[i];
             p = s_cat(p, unitNames[u->type]);
             if (proMode) {
-                if (u->level > 1) p = s_fmt(p, " L%n", (uint32_t)u->level);
+                if (u->level > 1) p = s_fmt(p, " L%d", (unsigned)u->level);
                 if (is_station(u)) p = s_cat(p, " +rail");
             }
             p = s_fmt(p, "%s - ", BUILT(u) ? "" : " (building)");
         }
         if (!o)
-            s_fmt(p, "%s%s%s", (b & T_FALL) ? "Fallout" : "Free land", proMode ? ", " : "",
-                  proMode ? terr[(b >> 5) & 3] : "");
+            s_fmt(p, "%s%s", (b & T_FALL) ? "Fallout" : "Free land", proMode ? terr[(b >> 5) & 3] : "");
         else {
             const player_t *pl = &g_pl[o];
             if (o == HUMAN)
                 col = C_GREEN;
             else {
-                g = ALLIED(HUMAN, o) ? 1 : pl->type == PT_TRIBE ? 2 : (attacking(o, HUMAN) || attacking(HUMAN, o)) ? 3 : 0;
+                g = MY_ALLY(o) ? 1 : pl->type == PT_TRIBE ? 2 : (attacking(o, HUMAN) || attacking(HUMAN, o)) ? 3 : 0;
                 col = tagCol[g];
             }
             s_fmt(p, "%s %t%s", pl->name, pl->troops, tag[g]);
         }
     }
-    hud_info(buf, col, proMode ? clock_ : 0);
+    hud_info(buf, col, clock_);
 }
 
 static uint32_t send_amount(void)
@@ -505,24 +517,72 @@ static uint32_t send_amount(void)
     return (g_pl[HUMAN].troops / 100) * g_pl[HUMAN].ratio;
 }
 
+/* ------------------------------------------------------------ tutorial --- */
+/* Title > Help > Tutorial: a game on the map CFTUTOR, with a prompt above the
+ * info line per step; a step ends on the game state. The prompts are read in
+ * place from the map file (see tools/tutorial.py). The tutorial pays for the
+ * buildings and the nuke it asks for (UI side only: the simulation is as in
+ * any game); no saving, so the map's archive pointer stays valid. */
+static bool tutorial;
+static uint8_t tutStep;
+static const char *tutText; /* 0: look it up again */
+static game_cfg_t tutCfg = {0, SIZE_NORMAL, DIFF_EASY, 0, 0, 1, 1};
+
+static void tut_update(void)
+{
+    static const uint8_t pays[] = {0, 0, 0, U_CITY, U_PORT, 0, 0, U_SILO, U_ATOM, 0, 0};
+    player_t *me = &g_pl[HUMAN];
+    bool done = false;
+    switch (tutStep) {
+    case 0: done = me->alive; break;
+    case 1: done = me->tiles > 9; break;
+    case 2: done = me->ratio != 20; break;
+    case 3: done = count_units(HUMAN, U_CITY); break;
+    case 4: done = count_units(HUMAN, U_PORT); break;
+    case 5: done = me->boats; break;
+    case 6: done = me->allies; break;
+    case 7: done = count_units(HUMAN, U_SILO); break;
+    case 8: done = g_landLeft < g_mi.land; break; /* a nuke landed */
+    case 9: done = g_winner; break;
+    }
+    if (done) {
+        tutStep++;
+        tutText = 0;
+        if (pays[tutStep] && me->gold < unit_cost(HUMAN, pays[tutStep]))
+            me->gold = unit_cost(HUMAN, pays[tutStep]);
+    }
+    if (!tutText) {
+        /* the prompts follow the nation table, NUL-terminated */
+        uint16_t size;
+        const uint8_t *p = plat_map_open(nMaps, &size) + 21; /* variant count */
+        uint8_t n;
+        p += 1 + *p * 10;
+        p += 1 + *p * 18;
+        for (n = tutStep; n; n--) p += strlen((const char *)p) + 1;
+        tutText = (const char *)p;
+    }
+    hud_tip(tutText);
+}
+
 /* Soft key labels per menu (0 = filled in below) and the unit each key buys,
  * for its price. In normal mode a key is greyed out when you cannot pay for
  * it; pro mode also prints prices and troop counts under the labels. */
-static const char *const keyLabel[M_END + 1][5] = {
+static const char *const keyLabel[M_WATER + 1][5] = {
     [M_MAIN] = {0, "Boat", "Build", "Nuke", "More"},
     [M_BUILD] = {"City", "Port", "Factory", "Defense", "More"},
     [M_BUILD2] = {"Silo", "SAM", "", "", "Back"},
     [M_NUKE] = {"Atom", "Hydro", "MIRV", "", "Back"},
     [M_MORE] = {"Diplo", "Atk -", "Atk +", "Info", 0},
-    [M_DIPLO] = {0, "Target", 0, "Retreat", "Back"},
+    [M_DIPLO] = {"Ally", "Target", "Embargo", "Retreat", "Back"},
     [M_SHIP] = {"Go here", "", "", "", "Done"},
     [M_REQ] = {"Accept", "Refuse", "", "", ""},
     [M_SPAWN] = {"Start", "", "", "", "Quit"},
     [M_PAUSE] = {"Resume", "Help", "Save", "", "Quit"},
     [M_END] = {"Menu", 0, "", "", ""},
+    [M_WATER] = {"Warship", "Port", "", "", "Back"}, /* the port snaps to the nearest coast */
 };
 /* label colours, matching the help pages; 0 = white */
-static const uint8_t keyColor[M_END + 1][5] = {
+static const uint8_t keyColor[M_WATER + 1][5] = {
     [M_MAIN] = {C_RED, C_CYAN, C_YELLOW, C_ORANGE},
     [M_NUKE] = {C_ORANGE, C_ORANGE, C_ORANGE},
     [M_MORE] = {C_CYAN, C_RED, C_RED, C_YELLOW},
@@ -530,27 +590,28 @@ static const uint8_t keyColor[M_END + 1][5] = {
     [M_REQ] = {C_GREEN, C_RED},
     [M_SPAWN] = {C_GREEN},
 };
-static const uint8_t keyUnit[M_END + 1][3] = {
-    [M_BUILD] = {U_CITY, U_PORT, U_FACTORY},
+static const uint8_t keyUnit[M_WATER + 1][4] = {
+    [M_BUILD] = {U_CITY, U_PORT, U_FACTORY, U_POST},
     [M_BUILD2] = {U_SILO, U_SAM},
     [M_NUKE] = {U_ATOM, U_HYDRO, U_MIRV},
+    [M_WATER] = {U_WARSHIP, U_PORT},
 };
+
+/* the menu whose keys are shown */
+static uint8_t key_menu(void) { return menu == M_BUILD && on_water() ? M_WATER : menu; }
 
 static void draw_keys(void)
 {
     static char c[5][10], spd[10];
     const char *top[5], *bot[5];
-    uint8_t col[5], i, o;
-    tile_t t = TILE(curx, cury);
-    bool water = !IS_LAND(g_map[t]), silo = find_silo(HUMAN) >= 0;
+    uint8_t col[5], i, o, m = key_menu();
+    bool silo = find_silo(HUMAN) >= 0;
     const player_t *me = &g_pl[HUMAN];
     for (i = 0; i < 5; i++) {
-        uint8_t u = i < 3 ? keyUnit[menu][i] : 0;
-        if (menu == M_BUILD && i == 3) u = U_POST;
-        if (menu == M_BUILD && water) u = i == 0 ? U_WARSHIP : (i == 1 ? U_PORT : 0);
-        top[i] = keyLabel[menu][i];
+        uint8_t u = i < 4 ? keyUnit[m][i] : 0;
+        top[i] = keyLabel[m][i];
         bot[i] = c[i];
-        col[i] = keyColor[menu][i] ? keyColor[menu][i] : C_WHITE;
+        col[i] = keyColor[m][i] ? keyColor[m][i] : C_WHITE;
         c[i][0] = 0;
         if (u) {
             uint32_t cost = unit_cost(HUMAN, u);
@@ -561,55 +622,49 @@ static void draw_keys(void)
     switch (menu) {
     case M_MAIN:
         fmt_troops(c[1], send_amount());
-        if (water && own_ship_at_cursor() >= 0) {
+        if (on_water() && own_ship_at_cursor() >= 0) {
             top[0] = "Ship";
             col[0] = C_WHITE;
-            strcpy(c[0], "select");
+            bot[0] = "select";
         } else {
-            char *p = s_cat(spd, "Atk ");
-            p = s_num(p, me->ratio);
-            s_cat(p, "%");
+            s_fmt(spd, "Atk %d%%", (unsigned)me->ratio);
             top[0] = spd;
-            strcpy(c[0], c[1]);
+            bot[0] = c[1];
         }
         break;
-    case M_BUILD:
-        if (water) {
-            top[0] = "Warship";
-            top[1] = "Port"; /* snaps to the nearest coast */
-            top[2] = top[3] = "";
-            top[4] = "Back";
-        }
-        break;
-    case M_MORE: {
-        char *p = s_cat(spd, "Speed x");
-        *p++ = (char)('0' + speed);
-        *p = 0;
+    case M_MORE:
+        s_fmt(spd, "Speed x%d", (unsigned)speed);
         top[4] = spd;
         if (me->ratio <= 10) col[1] = C_DIM;
         if (me->ratio >= 100) col[2] = C_DIM;
         break;
-    }
     case M_DIPLO:
-        o = water ? 0 : OWNER_OF(t);
-        top[0] = "Ally";
-        if (o && ALLIED(HUMAN, o)) top[0] = "Betray", col[0] = C_RED;
-        top[2] = (o && MASKBIT(me->embargo, o)) ? "Trade" : "Embargo";
+        o = owner_at_cursor();
+        if (o && MY_ALLY(o)) top[0] = "Betray", col[0] = C_RED;
+        if (o && TEAMMATE(HUMAN, o)) { /* teammates take donations, in pro mode */
+            top[0] = proMode ? "Troops" : "";
+            top[1] = proMode ? "Gold" : "";
+            col[0] = C_WHITE;
+            col[1] = C_YELLOW;
+        }
+        if (o && mbit(&me->embargo, o)) top[2] = "Trade";
         if (!o || o == HUMAN) col[0] = col[1] = col[2] = C_DIM;
         break;
     case M_SHIP:
-        strcpy(c[0], "patrol");
+        bot[0] = "patrol";
         break;
     case M_SPAWN:
-        strcpy(c[0], "here");
+        bot[0] = "here";
         break;
     case M_PAUSE:
-        if (!me->alive || g_winner) col[2] = C_DIM;
+        if (!me->alive || tutorial) col[2] = C_DIM;
         break;
     case M_END:
-        top[1] = spectate ? "" : "Watch";
+        top[1] = me->alive ? "Continue" : "Watch";
         break;
     }
+    if (spectate && menu == M_MAIN) /* watching: no actions */
+        for (i = 0; i < 5; i++) top[i] = bot[i] = "";
     hud_keys(top, proMode ? bot : 0, col);
 }
 
@@ -657,9 +712,10 @@ static const help_t helpRows[] = {
     {0, C_YELLOW, "Info", "More > Info: your nation\nand the leaderboard"},
 };
 
-static void help_screen(void)
+/* title: offer the tutorial (returns true when chosen) */
+static bool help_screen(bool title)
 {
-    static const char *const keys[5] = {"< Prev", "Next >", "", "", "Back"};
+    const char *keys[5] = {"< Prev", "Next >", title ? "Tutorial" : "", "", "Back"};
     uint8_t page = 0, k;
     r_player_colors(); /* sprites in your colours */
     for (;;) {
@@ -677,8 +733,6 @@ static void help_screen(void)
         gfx_HorizLine_NoClip(8, 29, SCR_W - 16);
         for (k = helpStart[page]; k < helpStart[page + 1]; k++) {
             const help_t *h = &helpRows[k];
-            const char *t;
-            uint8_t lines = 1;
             if (h->color == CAPS) {
                 /* key caps, one per '|'-separated name */
                 const char *p = h->lead;
@@ -695,48 +749,62 @@ static void help_screen(void)
                 hud_text(h->lead, 30, y, h->color);
             } else
                 hud_text(h->lead, 8, y, h->color);
-            hud_lines(h->text, h->icon ? 130 : 104, y, C_WHITE);
-            for (t = h->text; *t; t++) lines += *t == '\n';
-            y += lines * 11 + 9;
+            y = hud_lines(h->text, h->icon ? 130 : 104, y, C_WHITE) + 9;
         }
         hud_keys(keys, 0, 0);
         k = wait_key();
-        if (k == K_F1 || k == K_LEFT) page = (uint8_t)((page + HELP_PAGES - 1) % HELP_PAGES);
-        else if (k == K_F2 || k == K_RIGHT || k == K_ENTER) page = (uint8_t)((page + 1) % HELP_PAGES);
-        else if (k == K_CLEAR || k == K_F5) return;
+        if (k == K_F1 || k == K_LEFT || k == K_F2 || k == K_RIGHT || k == K_ENTER)
+            page = cycle(page, HELP_PAGES, !(k == K_F1 || k == K_LEFT));
+        else if (k == K_F3 && title) return true;
+        else if (k == K_CLEAR || k == K_F5) return false;
     }
 }
 
-/* one "label   value" line of the info screen */
-static void info_row(const char *label, const char *value, int y, uint8_t col)
-{
-    hud_text(label, 8, y, C_DIM);
-    hud_text(value, 96, y, col);
-}
+/* the info and statistics pages: a title, then "label   value" rows */
+static int rowY, rowX;
 
-/* append a list item if it still fits on the line */
-static char *list_add(char *buf, char *p, const char *item)
+static void page_title(const char *s, int x)
 {
-    char tmp[40], *q = s_cat(tmp, p == buf ? "" : ", ");
-    s_cat(q, item);
-    if (p != buf && gfx_GetStringWidth(buf) + gfx_GetStringWidth(tmp) > 214) return p;
-    return s_cat(p, tmp);
+    hud_panel();
+    hud_center(s, 6, C_YELLOW);
+    rowX = x;
 }
-
-static uint8_t rank_of(uint8_t id)
-{
-    uint8_t i, r = 1;
-    for (i = 1; i <= g_nplayers; i++)
-        if (g_pl[i].alive && g_pl[i].tiles > g_pl[id].tiles) r++;
-    return r;
-}
-
-static int rowY;
 
 static void row(const char *label, const char *value, uint8_t col)
 {
-    info_row(label, *value ? value : "-", rowY, col);
+    hud_text(label, 8, rowY, C_DIM);
+    hud_text(*value ? value : "-", rowX, rowY, col);
     rowY += 14;
+}
+
+/* a row from a format (see s_fmt) */
+static void rowf(const char *label, uint8_t col, const char *f, ...)
+{
+    char buf[64];
+    va_list ap;
+    va_start(ap, f);
+    s_vfmt(buf, f, ap);
+    va_end(ap);
+    row(label, buf, col);
+}
+
+/* a row listing items, each added (from a format) if it still fits */
+static char *listBuf, *listP;
+
+static void list_add(const char *f, ...)
+{
+    char tmp[40];
+    va_list ap;
+    va_start(ap, f);
+    s_vfmt(s_cat(tmp, listP == listBuf ? "" : ", "), f, ap);
+    va_end(ap);
+    if (listP == listBuf || gfx_GetStringWidth(listBuf) + gfx_GetStringWidth(tmp) <= 214) listP = s_cat(listP, tmp);
+}
+
+static void list_row(const char *label, uint8_t col)
+{
+    row(label, listBuf, col);
+    *(listP = listBuf) = 0;
 }
 
 /* everything about your nation that the slim status bar leaves out */
@@ -744,82 +812,86 @@ static void you_page(void)
 {
     const player_t *me = &g_pl[HUMAN];
     const attack_t *a;
-    char buf[64], item[40], *p;
-    uint8_t i, n, alive = 0, boats = 0, fronts = 0;
+    char buf[64], *p;
+    uint8_t i, n, alive = 0, rank = 1;
+    uint32_t out = troops_out(HUMAN);
     static const uint8_t types[] = {U_CITY, U_PORT, U_FACTORY, U_POST, U_SILO, U_SAM};
     static const char *const names[2][6] = {{"city", "port", "factory", "post", "silo", "SAM"},
                                             {"cities", "ports", "factories", "posts", "silos", "SAMs"}};
 
-    hud_panel();
-    hud_center("YOUR NATION", 6, C_YELLOW);
+    page_title("YOUR NATION", 96);
     rowY = 24;
-    s_fmt(buf, "%t / %t   +%t/s", me->troops, me->maxTroops, me->growth * 10);
-    row("Troops", buf, C_WHITE);
-
-    for (a = g_at; a < g_at + MAX_ATTACKS; a++) fronts += a->active && a->att == HUMAN;
-    for (i = 0; i < g_unHi; i++) boats += g_un[i].type == U_BOAT && g_un[i].owner == HUMAN;
-    *buf = 0;
-    if (fronts || boats) {
-        p = s_fmt(buf, "%t on %n front%s", troops_out(HUMAN), (uint32_t)fronts, fronts == 1 ? "" : "s");
-        if (boats) s_fmt(p, ", %n boat%s", (uint32_t)boats, boats == 1 ? "" : "s");
+    *(listP = listBuf = buf) = 0;
+    rowf("Troops", C_WHITE, "%t / %t   +%t/s", me->troops, me->maxTroops, me->growth * 10);
+    if (outFronts || outBoats) {
+        p = s_fmt(buf, "%t on %d front%s", out, (unsigned)outFronts, outFronts == 1 ? "" : "s");
+        if (outBoats) s_fmt(p, ", %d boat%s", (unsigned)outBoats, outBoats == 1 ? "" : "s");
     }
-    row("Attacking", buf, C_ORANGE);
-    s_fmt(buf, "$%n", me->gold);
-    row("Gold", buf, C_YELLOW);
+    list_row("Attacking", C_ORANGE);
+    rowf("Gold", C_YELLOW, "$%n", me->gold);
 
-    for (i = 1; i <= g_nplayers; i++) alive += g_pl[i].alive;
-    s_fmt(buf, "%p   rank %n of %n", (int)land_pct100(HUMAN), (uint32_t)rank_of(HUMAN), (uint32_t)alive);
-    row("Land", buf, C_GREEN);
-
-    p = buf;
-    *p = 0;
-    for (i = 0; i < sizeof types; i++)
-        if ((n = count_units(HUMAN, types[i]))) {
-            s_fmt(item, "%n %s", (uint32_t)n, names[n > 1][i]);
-            p = list_add(buf, p, item);
+    for (i = 1; i <= g_nplayers; i++)
+        if (g_pl[i].alive) {
+            alive++;
+            rank += g_pl[i].tiles > me->tiles;
         }
-    row("Buildings", buf, C_WHITE);
+    rowf("Land", C_GREEN, "%p   rank %d of %d", (int)land_pct100(HUMAN), (unsigned)rank, (unsigned)alive);
+
+    for (i = 0; i < sizeof types; i++)
+        if ((n = count_units(HUMAN, types[i]))) list_add("%d %s", (unsigned)n, names[n > 1][i]);
+    list_row("Buildings", C_WHITE);
     n = count_units(HUMAN, U_WARSHIP);
-    s_fmt(buf, "%n warship%s", (uint32_t)n, n == 1 ? "" : "s");
-    row("Navy", buf, C_WHITE);
+    rowf("Navy", C_WHITE, "%d warship%s", (unsigned)n, n == 1 ? "" : "s");
 
     /* alliances with the time they have left */
-    p = buf;
-    *p = 0;
     for (i = 2; i <= g_nplayers; i++)
-        if (ALLIED(HUMAN, i)) {
+        if (MY_ALLY(i) && !TEAMMATE(HUMAN, i)) {
             uint16_t left = (uint16_t)(me->allyUntil[i] - (uint16_t)(g_tick >> 4));
-            s_fmt(item, "%s %T", g_pl[i].name, (uint32_t)left * 16 / 10);
-            p = list_add(buf, p, item);
+            list_add("%s %T", g_pl[i].name, (uint32_t)left * 16 / 10);
         }
-    row("Allies", buf, C_CYAN);
+    list_row("Allies", C_CYAN);
 
     /* who attacks you, with how many troops */
-    p = buf;
-    *p = 0;
     for (a = g_at; a < g_at + MAX_ATTACKS; a++)
-        if (a->active && a->def == HUMAN && !a->retreat) {
-            s_fmt(item, "%s %t", g_pl[a->att].name, a->troops);
-            p = list_add(buf, p, item);
-        }
-    row("Attacked by", buf, *buf ? C_RED : C_WHITE);
+        if (a->active && a->def == HUMAN && !a->retreat) list_add("%s %t", g_pl[a->att].name, a->troops);
+    list_row("Attacked by", *buf ? C_RED : C_WHITE);
 
-    p = buf;
-    *p = 0;
     for (i = 2; i <= g_nplayers; i++)
-        if (g_pl[i].alive && MASKBIT(me->embargo, i)) p = list_add(buf, p, g_pl[i].name);
-    row("Embargo", buf, C_WHITE);
+        if (g_pl[i].alive && mbit(&me->embargo, i)) list_add("%s", g_pl[i].name);
+    list_row("Embargo", C_WHITE);
 
     if (me->target && g_pl[me->target].alive) row("Target", g_pl[me->target].name, C_WHITE);
     if (me->traitor) row("Traitor", "allies trust you less", C_RED);
-    s_fmt(buf, "%T   speed x%n", (uint32_t)(g_tick / 10), (uint32_t)speed);
-    row("Game time", buf, C_WHITE);
+    rowf("Game time", C_WHITE, "%T   speed x%d", (uint32_t)(g_tick / 10), (unsigned)speed);
+}
+
+/* the leaderboard's header and lines (also the teams') */
+static void stat_head(const char *title)
+{
+    page_title(title, 0);
+    hud_text("Land", 172, 22, C_DIM);
+    hud_text("Troops", 222, 22, C_DIM);
+    hud_text("Gold", 276, 22, C_DIM);
+}
+
+static void stat_row(int y, uint8_t id, const char *name, uint8_t col, uint16_t pct, uint32_t troops, uint32_t gold)
+{
+    char buf[16];
+    gfx_SetColor(C_FILL + id);
+    gfx_FillRectangle_NoClip(8, y, 8, 8);
+    hud_text(name, 22, y, col);
+    s_pct(buf, pct, proMode);
+    hud_text(buf, 172, y, C_WHITE);
+    fmt_troops(buf, troops);
+    hud_text(buf, 222, y, C_WHITE);
+    fmt_num(buf, gold);
+    hud_text(buf, 276, y, C_YELLOW);
 }
 
 static void ranks_page(void)
 {
     uint8_t order[MAXP], n = 0, i, j;
-    char buf[32], *p;
+    char buf[32];
     for (i = 1; i <= g_nplayers; i++)
         if (g_pl[i].alive) order[n++] = i;
     for (i = 0; i + 1 < n; i++)
@@ -829,11 +901,7 @@ static void ranks_page(void)
                 order[i] = order[j];
                 order[j] = t;
             }
-    hud_panel();
-    hud_center("LEADERBOARD", 6, C_YELLOW);
-    hud_text("Land", 172, 22, C_DIM);
-    hud_text("Troops", 222, 22, C_DIM);
-    hud_text("Gold", 276, 22, C_DIM);
+    stat_head("LEADERBOARD");
     for (i = 0; i < n && i < 13; i++) {
         uint8_t id = order[i];
         const player_t *pl;
@@ -844,39 +912,60 @@ static void ranks_page(void)
                 if (order[j] == HUMAN) id = HUMAN;
         }
         pl = &g_pl[id];
-        gfx_SetColor(C_FILL + id);
-        gfx_FillRectangle_NoClip(8, y, 8, 8);
-        hud_text(pl->name, 22, y, id == HUMAN ? C_GREEN : (ALLIED(HUMAN, id) ? C_CYAN : C_WHITE));
-        s_pct(buf, land_pct100(id), proMode);
-        hud_text(buf, 172, y, C_WHITE);
-        fmt_troops(buf, pl->troops);
-        hud_text(buf, 222, y, C_WHITE);
-        fmt_num(buf, pl->gold);
-        hud_text(buf, 276, y, C_YELLOW);
+        stat_row(y, id, pl->name, id == HUMAN ? C_GREEN : (MY_ALLY(id) ? C_CYAN : C_WHITE),
+                 land_pct100(id), pl->troops, pl->gold);
     }
-    p = s_num(buf, n);
-    s_cat(p, " players alive");
+    s_fmt(buf, "%d players alive", (unsigned)n);
     hud_center(buf, 34 + 13 * 13 + 2, C_DIM);
 }
 
-/* More > Info: your nation, then the leaderboard */
+/* team mode: each team's land, troops and gold */
+static void teams_page(void)
+{
+    uint8_t t, i, n = g_cfg.teams == 1 ? 2 : g_cfg.teams, y = 34;
+    char buf[32];
+    stat_head("TEAMS");
+    for (t = 1; t <= n; t++) {
+        uint8_t first = 0, alive = 0;
+        uint32_t tr = 0, gold = 0;
+        const player_t *pl = &g_pl[1];
+        for (i = 1; i <= g_nplayers; i++, pl++)
+            if (pl->team == t) {
+                if (!first) first = i;
+                alive += pl->alive;
+                tr += pl->troops;
+                gold += pl->gold;
+            }
+        if (!first) continue;
+        s_fmt(buf, g_cfg.teams == 1 ? (t == 1 ? "You" : "Bots, %d alive") : "Team %d, %d alive",
+              (unsigned)(g_cfg.teams == 1 ? alive : t), (unsigned)alive);
+        stat_row(y, first, buf, t == 1 ? C_GREEN : C_WHITE, team_pct100(first), tr, gold);
+        y += 13;
+    }
+}
+
+/* More > Info: your nation, the leaderboard, and the teams in team mode */
 static void info_screen(void)
 {
-    static const char *const keys[5] = {"You", "Ranks", "", "", "Back"};
+    static const char *keys[5] = {"You", "Ranks", "", "", "Back"};
     uint8_t page = 0, k, col[5] = {C_WHITE, C_WHITE, C_WHITE, C_WHITE, C_WHITE};
+    keys[2] = g_cfg.teams ? "Teams" : "";
     for (;;) {
-        if (page)
+        if (page == 2)
+            teams_page();
+        else if (page)
             ranks_page();
         else
             you_page();
-        col[0] = page ? C_DIM : C_YELLOW;
-        col[1] = page ? C_YELLOW : C_DIM;
+        for (k = 0; k < 3; k++) col[k] = page == k ? C_YELLOW : C_DIM;
         hud_keys(keys, 0, col);
         k = wait_key();
-        if (k == K_F1 || k == K_LEFT)
-            page = 0;
-        else if (k == K_F2 || k == K_RIGHT)
-            page = 1;
+        if (k == K_F1 || k == K_F2 || (k == K_F3 && g_cfg.teams))
+            page = k; /* K_F1..K_F3 are 0..2 */
+        else if (k == K_LEFT && page)
+            page--;
+        else if (k == K_RIGHT && page < (g_cfg.teams ? 2 : 1))
+            page++;
         else if (k == K_CLEAR || k == K_F5 || k == K_ENTER)
             break;
     }
@@ -1013,7 +1102,7 @@ static bool load_game(void)
             loadErr = "Its map file is missing";
         else if (game_load(i)) {
             ok = true;
-            zoom = (h.zoom == 1 || h.zoom == 2 || h.zoom == 4 || h.zoom == 8) ? h.zoom : 2;
+            zoom = h.zoom && h.zoom <= 8 && !(h.zoom & (h.zoom - 1)) ? h.zoom : 2; /* 1 2 4 8 */
             speed = (h.speed == 2 || h.speed == 4) ? h.speed : 1;
             curx = h.curx > 0 && h.curx < g_W - 1 ? h.curx : g_W / 2;
             cury = h.cury > 0 && h.cury < g_H - 1 ? h.cury : g_H / 2;
@@ -1022,6 +1111,119 @@ static bool load_game(void)
     part_close(false);
     if (ok) loadErr = 0;
     return ok;
+}
+
+/* ----------------------------------------------------------- statistics --- */
+/* Lifetime statistics (title screen > Stats), kept in the AppVar CFSTATS and
+ * written when a game is left or saved. Counted where the human acts, plus
+ * what each tick gave (gold, land): nothing scans the map. A resumed save
+ * adds only what is played after it. */
+#define ST_VAR "CFSTATS"
+#define ST_MAPS 8
+static struct {
+    struct {
+        char name[MAP_NAME_LEN];
+        uint16_t n;
+    } map[ST_MAPS]; /* games per map */
+    uint32_t v[ST_N];
+} st;
+static uint32_t stGold;
+static uint16_t stTiles;
+static clock_t stT0;
+
+void stats_add(uint8_t field, uint32_t n)
+{
+    if (!tutorial) st.v[field] += n; /* the tutorial is not a game */
+}
+
+static void stats_load(void)
+{
+    uint8_t h = ti_Open(ST_VAR, "r");
+    if (!h) return;
+    ti_Read(&st, 1, sizeof st, h); /* a shorter, older file leaves the rest at 0 */
+    ti_Close(h);
+}
+
+static void stats_save(void)
+{
+    uint32_t s = (clock() - stT0) / CLOCKS_PER_SEC;
+    uint8_t h = ti_Open(ST_VAR, "w");
+    st.v[ST_SECS] += s;
+    stT0 += s * CLOCKS_PER_SEC;
+    if (h) {
+        ti_Write(&st, sizeof st, 1, h);
+        /* archived unless that would start a garbage collect (see saves) */
+        if (ti_ArchiveHasRoom(sizeof st + 64)) ti_SetArchiveStatus(true, h);
+        ti_Close(h);
+    }
+    scratch_fix();
+}
+
+/* gold and land already counted */
+static void stats_base(void)
+{
+    stGold = g_pl[HUMAN].gold;
+    stTiles = g_pl[HUMAN].tiles;
+}
+
+static void stats_tick(void)
+{
+    const player_t *me = &g_pl[HUMAN];
+    uint16_t p;
+    if (me->gold > stGold) stats_add(ST_GOLD, me->gold - stGold);
+    if (me->tiles > stTiles) {
+        stats_add(ST_TILES, me->tiles - stTiles);
+        if ((p = land_pct100(HUMAN)) > st.v[ST_BEST]) st.v[ST_BEST] = p;
+    }
+    stats_base();
+}
+
+/* a new game has started on the current map */
+static void stats_new_game(void)
+{
+    uint8_t i;
+    stats_add(ST_PLAYED, 1);
+    stats_base();
+    /* shortcut: past ST_MAPS different maps the new ones are not counted */
+    for (i = 0; i < ST_MAPS; i++) {
+        if (!st.map[i].n) strcpy(st.map[i].name, g_mi.name);
+        if (!strcmp(st.map[i].name, g_mi.name)) {
+            st.map[i].n++;
+            break;
+        }
+    }
+}
+
+static void stats_screen(void)
+{
+    static const char *const keys[5] = {"", "", "", "", "Back"};
+    static const char *const label[ST_N] = {
+        "Time played", "Games played", "Games won", "Games lost", "Purgatory wins",
+        "Best land share", "Gold earned", "Troops sent", "Tiles taken", "Buildings placed",
+        "Nukes launched", "Boats sent", "Nations defeated"};
+    static const char *const fmt[ST_N] = {"%T", "%n", "%n", "%n", "%n", 0, "$%n",
+                                          "%t", "%n", "%n", "%n", "%n", "%n"};
+    static const uint8_t col[ST_N] = {C_WHITE, C_WHITE, C_GREEN, C_RED, C_GREEN, C_GREEN,
+                                      C_YELLOW, C_WHITE, C_WHITE, C_WHITE, C_ORANGE, C_CYAN, C_WHITE};
+    char buf[40];
+    uint8_t i, m = 0;
+    for (i = 1; i < ST_MAPS; i++)
+        if (st.map[i].n > st.map[m].n) m = i;
+    page_title("STATISTICS", 150);
+    rowY = 26;
+    for (i = 0; i < ST_N; i++) {
+        if (i == ST_PURG && !st.v[i]) continue; /* the mode of issue #19 */
+        if (i != ST_BEST)
+            rowf(label[i], col[i], fmt[i], st.v[i]);
+        else {
+            if (st.map[m].n) rowf("Most played map", C_WHITE, "%s (%d)", st.map[m].name, (unsigned)st.map[m].n);
+            s_pct(buf, (uint16_t)st.v[i], false);
+            row(label[i], buf, col[i]);
+        }
+    }
+    hud_keys(keys, 0, 0);
+    while ((i = wait_key()) != K_CLEAR && i != K_F5 && i != K_ENTER)
+        ;
 }
 
 /* the home screen's backdrop: the first map (World if present) with a few
@@ -1122,10 +1324,11 @@ static void self_test(void)
 }
 #endif
 
-/* returns 0 to quit, 1 for a new game, 2 to continue the saved one */
+/* returns 0 to quit, 1 for a new game, 2 to continue the saved one, 3 for
+ * the tutorial */
 static uint8_t title_screen(void)
 {
-    static const char *const keys[5] = {"New game", "Continue", "Help", "", "Quit"};
+    static const char *const keys[5] = {"New game", "Continue", "Help", "Stats", "Quit"};
     uint8_t k, col[5] = {C_GREEN, C_DIM, C_WHITE, C_WHITE, C_WHITE};
     bool cont = nMaps && save_exists();
     if (cont) col[1] = C_CYAN;
@@ -1138,29 +1341,37 @@ static uint8_t title_screen(void)
         if (!nMaps) {
             hud_center("No map files found!", 70, C_YELLOW);
             hud_center("Send the CF*.8xv files from maps/calc", 86, C_WHITE);
-        } else if (loadErr)
-            hud_center(loadErr, 160, C_YELLOW);
-        else if (cont)
-            hud_center("Your saved game is waiting", 160, C_CYAN);
-        hud_center("A fan remake of OpenFront.io", 186, C_DIM);
-        hud_center("maps (c) OpenFront, CC BY-SA 4.0", 198, C_DIM);
+        } else if (loadErr || cont)
+            hud_center(loadErr ? loadErr : "Your saved game is waiting", 156, loadErr ? C_YELLOW : C_CYAN);
+        hud_center("A fan remake of OpenFront.io, " CF_VERSION, 168, C_DIM);
+        hud_center("github.com/ArthusPVP/CalcFront", 180, C_WHITE);
+        hud_center("maps (c) OpenFront, CC BY-SA 4.0", 192, C_DIM);
+        hud_center("Built with the CE C toolchain and libraries", 204, C_DIM);
+        hud_center("Code written with Claude, an AI", 216, C_DIM);
         hud_keys(keys, 0, col);
         for (;;) {
             k = wait_key();
             if (k == K_F5 || k == K_CLEAR) return 0;
-            if (k == K_F3) break;
+            if (k == K_F3 || k == K_F4) break;
             if ((k == K_F1 || k == K_ENTER) && nMaps) return 1;
             if (k == K_F2 && cont) return 2;
         }
-        help_screen();
+        if (k == K_F4)
+            stats_screen();
+        else if (help_screen(true)) {
+            if (map_variants(nMaps)) return 3;
+            loadErr = "Send CFTUTOR.8xv for the tutorial";
+        }
     }
 }
 
-static game_cfg_t cfg = {0, SIZE_NORMAL, DIFF_MEDIUM, 10, 10, 1, 1};
+static game_cfg_t cfg = {0, SIZE_NORMAL, DIFF_MEDIUM, 10, 10, 1, 1, 0};
 static const char *const diffNames[] = {"Easy", "Medium", "Hard", "Impossible"};
 static const char *const mulNames[N_MULS] = {"x0.5", "x1", "x1.5", "x2", "x3", "x5"};
-#define SETUP_ROWS 7
-#define SETUP_H 100
+#define SETUP_ROWS 8
+#define SETUP_H 111
+/* teams: most teams for the nations chosen (two players or more each) */
+#define MAX_TEAMS (cfg.nations < 3 ? 2 : (uint8_t)((cfg.nations + 1) / 2))
 
 /* The Konami code on this screen (up up down down left right left right,
  * then B and A: the APPS and MATH keys) switches pro mode on or off. */
@@ -1181,7 +1392,7 @@ static void setup_draw(uint8_t sel, const char *note)
     char buf[24];
     uint8_t i;
     static const char *const labels[SETUP_ROWS] = {"Map", "Size", "Difficulty", "Nations",
-                                                   "Tribes", "Gold", "Troops"};
+                                                   "Tribes", "Gold", "Troops", "Mode"};
     gfx_SetColor(C_PANEL);
     gfx_FillRectangle_NoClip(0, 0, SCR_W, SETUP_H);
     hud_center("NEW GAME", 2, C_YELLOW);
@@ -1195,29 +1406,26 @@ static void setup_draw(uint8_t sel, const char *note)
         case 1:
             if (g_mi.nvar < 2)
                 v = "Normal (only)";
-            else {
-                char *p = s_cat(buf, cfg.size ? "Large " : "Normal ");
-                p = s_num(p, g_W);
-                p = s_cat(p, "x");
-                s_num(p, g_H);
-            }
+            else
+                s_fmt(buf, "%s%dx%d", cfg.size ? "Large " : "Normal ", (unsigned)g_W, (unsigned)g_H);
             break;
         case 2: v = diffNames[cfg.difficulty]; break;
-        case 3: fmt_num(buf, cfg.nations); break;
-        case 4: fmt_num(buf, cfg.tribes); break;
-        case 5: v = mulNames[cfg.goldMul]; break;
-        default: v = mulNames[cfg.troopMul]; break;
-        }
-        if (i == sel) {
-            hud_text("<", 140, y, C_YELLOW);
-            hud_text(">", 290, y, C_YELLOW);
+        case 5:
+        case 6: v = mulNames[((uint8_t *)&cfg)[i]]; break;
+        case 7:
+            v = cfg.teams == 1 ? "Purgatory" : "Free for all";
+            if (cfg.teams > 1) s_fmt(buf, "%d teams", (unsigned)cfg.teams), v = buf;
+            break;
+        default: fmt_num(buf, ((uint8_t *)&cfg)[i]); /* nations, tribes */
         }
         hud_text(v, 154, y, C_WHITE);
     }
+    hud_text("<", 140, 13 + sel * 11, C_YELLOW);
+    hud_text(">", 290, 13 + sel * 11, C_YELLOW);
     if (note)
-        hud_center(note, 90, C_CYAN);
+        hud_center(note, 101, C_CYAN);
     else
-        hud_text("Y= start  CLEAR back  arrows change", 24, 90, C_DIM);
+        hud_text("Y= start  CLEAR back  arrows change", 24, 101, C_DIM);
 }
 
 static void setup_load_map(void)
@@ -1237,99 +1445,72 @@ static void setup_load_map(void)
 
 static bool setup_screen(void)
 {
-    uint8_t sel = 0, maxN;
+    uint8_t sel = 0, k;
     const char *note = 0;
     hud_panel();
     PROF_BOOT(1, setup_load_map());
     for (;;) {
         setup_draw(sel, note);
         note = 0;
-        keys_wait_release();
-        for (;;) {
-            keys_scan();
-            if (HIT(K_CLEAR)) return false;
-            if (HIT(K_F1) || HIT(K_ENTER)) return true;
-            if (HIT(K_A) || HIT(K_B)) {
-                if (!konami_key(HIT(K_A) ? K_A : K_B)) continue;
-                proMode = !proMode;
-                settings_save();
-                note = proMode ? "PRO MODE ON: every number on screen" : "Pro mode off";
-                break;
+        k = wait_press();
+        if (k == K_CLEAR) return false;
+        if (k == K_F1 || k == K_ENTER) return true;
+        if (((k >= K_UP && k <= K_RIGHT) || k >= K_A) && konami_key(k)) {
+            proMode = !proMode;
+            settings_save();
+            note = proMode ? "PRO MODE ON: every number on screen" : "Pro mode off";
+        } else if (k == K_UP || k == K_DOWN)
+            sel = cycle(sel, SETUP_ROWS, k == K_DOWN);
+        else if (k == K_LEFT || k == K_RIGHT) {
+            bool right = k == K_RIGHT;
+            uint8_t *v = (uint8_t *)&cfg + sel, maxN = g_mi.nnations > 24 ? 24 : g_mi.nnations;
+            if (sel == 3 || sel == 4) { /* nations, tribes: 30 players at most */
+                if (!right) {
+                    if (*v) --*v;
+                } else if (cfg.nations + cfg.tribes < 30 && (sel == 4 || cfg.nations < maxN))
+                    ++*v;
+            } else if (sel == 7) { /* free for all, 2 teams ... MAX_TEAMS teams, purgatory */
+                if (right)
+                    cfg.teams = cfg.teams == 1 ? 0 : cfg.teams >= MAX_TEAMS ? 1 : cfg.teams ? cfg.teams + 1 : 2;
+                else
+                    cfg.teams = cfg.teams == 0 ? 1 : cfg.teams == 1 ? MAX_TEAMS : cfg.teams == 2 ? 0 : cfg.teams - 1;
+            } else { /* map, size, difficulty, gold, troops: cycle */
+                uint8_t n = sel == 0 ? nMaps : sel == 1 ? g_mi.nvar > 1 ? 2 : 1 : sel == 2 ? 4 : N_MULS;
+                *v = cycle(*v, n, right);
+                if (sel < 2 && n > 1) setup_load_map();
             }
-            if (HIT(K_UP) || HIT(K_DOWN) || HIT(K_LEFT) || HIT(K_RIGHT))
-                konami_key(HIT(K_UP) ? K_UP : HIT(K_DOWN) ? K_DOWN : HIT(K_LEFT) ? K_LEFT : K_RIGHT);
-            if (HIT(K_UP)) { sel = (uint8_t)((sel + SETUP_ROWS - 1) % SETUP_ROWS); break; }
-            if (HIT(K_DOWN)) { sel = (uint8_t)((sel + 1) % SETUP_ROWS); break; }
-            if (HIT(K_LEFT) || HIT(K_RIGHT)) {
-                bool right = HIT(K_RIGHT);
-                maxN = g_mi.nnations > 24 ? 24 : g_mi.nnations;
-                switch (sel) {
-                case 0:
-                    cfg.map = (uint8_t)((cfg.map + (right ? 1 : nMaps - 1)) % nMaps);
-                    setup_load_map();
-                    break;
-                case 1:
-                    if (g_mi.nvar > 1) {
-                        cfg.size ^= 1;
-                        setup_load_map();
-                    }
-                    break;
-                case 2:
-                    cfg.difficulty = (cfg.difficulty + (right ? 1 : 3)) & 3;
-                    break;
-                case 3:
-                    if (right && cfg.nations < maxN && cfg.nations + cfg.tribes < 30) cfg.nations++;
-                    if (!right && cfg.nations) cfg.nations--;
-                    break;
-                case 4:
-                    if (right && cfg.nations + cfg.tribes < 30) cfg.tribes++;
-                    if (!right && cfg.tribes) cfg.tribes--;
-                    break;
-                case 5:
-                    cfg.goldMul = (uint8_t)((cfg.goldMul + (right ? 1 : N_MULS - 1)) % N_MULS);
-                    break;
-                default:
-                    cfg.troopMul = (uint8_t)((cfg.troopMul + (right ? 1 : N_MULS - 1)) % N_MULS);
-                    break;
-                }
-                break;
-            }
+            if (cfg.teams > MAX_TEAMS) cfg.teams = MAX_TEAMS; /* fewer nations */
         }
     }
 }
 
 /* ----------------------------------------------------------------- actions --- */
-static uint8_t owner_at_cursor(void)
-{
-    uint8_t b = g_map[TILE(curx, cury)];
-    return IS_LAND(b) ? (b & T_OWNER) : 0;
-}
 
 static void act_attack(bool boat)
 {
-    tile_t t = TILE(curx, cury);
-    uint8_t b = g_map[t], o = b & T_OWNER;
-    if (!IS_LAND(b)) {
-        msg("Aim at land", C_WHITE);
-        return;
-    }
-    if (o == HUMAN) {
-        msg("That is your own land", C_WHITE);
-        return;
-    }
-    if (o && ALLIED(HUMAN, o)) {
-        msg("That is an ally (Diplo to betray)", C_WHITE);
-        return;
-    }
-    if (boat) {
-        if (launch_boat(HUMAN, t, send_amount())) msg("Boat launched", C_GREEN);
-        return;
-    }
-    if (!borders(HUMAN, o)) {
-        msg("No land border - use Boat", C_YELLOW);
-        return;
-    }
-    if (!attack_start(HUMAN, o, send_amount(), true)) msg("Not enough troops", C_WHITE);
+    tile_t t = cur_tile();
+    uint8_t b = g_map[t], o = b & T_OWNER, col = C_WHITE;
+    uint32_t had = g_pl[HUMAN].troops;
+    const char *s = 0;
+    if (!IS_LAND(b))
+        s = "Aim at land";
+    else if (o == HUMAN)
+        s = "That is your own land";
+    else if (o && MY_ALLY(o))
+        s = TEAMMATE(HUMAN, o) ? "That is a teammate" : "That is an ally (Diplo to betray)";
+    else if (boat) {
+        if (launch_boat(HUMAN, t, send_amount())) {
+            s = "Boat launched";
+            col = C_GREEN;
+            stats_add(ST_BOATS, 1);
+        }
+    } else if (!borders(HUMAN, o)) {
+        s = "No land border - use Boat";
+        col = C_YELLOW;
+    } else if (!attack_start(HUMAN, o, send_amount(), true))
+        s = "Not enough troops";
+    if (s) msg(s, col);
+    stats_add(ST_TROOPS, had - g_pl[HUMAN].troops);
 }
 
 /* Port snapping: the nearest tile within 8 of the cursor where a port may go
@@ -1357,47 +1538,55 @@ static tile_t port_snap(void)
     return found;
 }
 
+/* Diplo keys 0-3 (the messages follow what the simulation reports) */
 static void act_diplo(uint8_t k)
 {
-    uint8_t o = owner_at_cursor();
-    player_t *me = &g_pl[HUMAN];
-    char buf[48], *p = buf;
+    uint8_t o = owner_at_cursor(), col = C_WHITE;
+    player_t *me = &g_pl[HUMAN], *to = &g_pl[o];
+    char buf[48];
+    const char *s = buf;
     if (k == 3) {
         attack_retreat(HUMAN, o);
-        msg("Retreating", C_WHITE);
-        return;
-    }
-    if (!o || o == HUMAN) {
-        msg("Aim at another player", C_WHITE);
-        return;
-    }
-    switch (k) {
-    case 0:
-        if (ALLIED(HUMAN, o)) {
-            ally_break(HUMAN, o);
-            p = s_cat(p, "You betrayed ");
-            s_cat(p, g_pl[o].name);
-            msg(buf, C_RED);
+        s = "Retreating";
+    } else if (!o || o == HUMAN)
+        s = "Aim at another player";
+    else if (TEAMMATE(HUMAN, o) && k < 2) {
+        /* donations to a teammate (pro mode): a third of your troops (at
+         * most the room under their cap) or of your gold */
+        uint32_t n = (k ? me->gold : me->troops) / 3, room = to->maxTroops > to->troops ? to->maxTroops - to->troops : 0;
+        if (!proMode) return;
+        if (k) {
+            me->gold -= n;
+            to->gold += n;
         } else {
+            if (n > room) n = room;
+            sub_troops(HUMAN, n);
+            add_troops(o, n);
+        }
+        s_fmt(buf, k ? "Sent $%n to %s" : "Sent %t troops to %s", n, to->name);
+        col = C_GREEN;
+    } else if (k == 0) {
+        if (!MY_ALLY(o)) {
             msg("Alliance request sent", C_WHITE);
             ally_request(HUMAN, o);
+            return;
         }
-        break;
-    case 1:
+        ally_break(HUMAN, o);
+        s_fmt(buf, "You betrayed %s", to->name);
+        col = C_RED;
+    } else if (k == 1) {
         me->target = me->target == o ? 0 : o;
-        msg(me->target ? "Target marked for your allies" : "Target cleared", C_WHITE);
-        break;
-    case 2:
+        s = me->target ? "Target marked for your allies" : "Target cleared";
+    } else {
         me->embargo ^= BIT(o);
-        msg(MASKBIT(me->embargo, o) ? "Trade stopped" : "Trade resumed", C_WHITE);
-        break;
+        s = mbit(&me->embargo, o) ? "Trade stopped" : "Trade resumed";
     }
-    keysDirty = true;
+    msg(s, col);
 }
 
 static void ship_order(void)
 {
-    tile_t t = TILE(curx, cury);
+    tile_t t = cur_tile();
     unit_t *u = r_sel >= 0 ? &g_un[r_sel] : 0;
     if (!u || u->type != U_WARSHIP || u->owner != HUMAN) {
         set_menu(M_MAIN);
@@ -1414,90 +1603,87 @@ static void ship_order(void)
 
 static void softkey(uint8_t k)
 {
-    tile_t t = TILE(curx, cury);
+    tile_t t = cur_tile();
     player_t *me = &g_pl[HUMAN];
-    switch (menu) {
+    uint8_t m = key_menu(), u = k < 4 ? keyUnit[m][k] : 0, o;
+    /* the menu each key opens, + 1 (0: none) */
+    static const uint8_t opens[M_WATER + 1][5] = {
+        [M_MAIN] = {0, 0, M_BUILD + 1, M_NUKE + 1, M_MORE + 1},
+        [M_BUILD] = {0, 0, 0, 0, M_BUILD2 + 1},
+        [M_BUILD2] = {0, 0, 0, 0, M_BUILD + 1},
+        [M_NUKE] = {0, 0, 0, 0, M_MAIN + 1},
+        [M_MORE] = {M_DIPLO + 1},
+        [M_DIPLO] = {0, 0, 0, 0, M_MAIN + 1},
+        [M_SHIP] = {0, 0, 0, 0, M_MAIN + 1},
+        [M_WATER] = {0, 0, 0, 0, M_MAIN + 1},
+    };
+    if ((o = opens[m][k])) {
+        set_menu(o - 1);
+        return;
+    }
+    switch (m) {
     case M_MAIN:
         if (k == 0) {
-            int16_t s = IS_LAND(g_map[t]) ? -1 : own_ship_at_cursor();
+            int16_t s = on_water() ? own_ship_at_cursor() : -1;
             if (s >= 0) {
                 set_menu(M_SHIP);
                 r_sel = s;
                 msg("Move the cursor, then Go here", C_CYAN);
             } else
                 act_attack(false);
-        }
-        if (k == 1) act_attack(true);
-        if (k == 2) set_menu(M_BUILD);
-        if (k == 3) set_menu(M_NUKE);
-        if (k == 4) set_menu(M_MORE);
+        } else
+            act_attack(true);
         break;
+    case M_WATER:
+        if (k == 0) {
+            if (build(HUMAN, U_WARSHIP, t)) msg("Warship launched", C_GREEN);
+            break;
+        }
+        /* fall through: Port */
     case M_BUILD:
-        if (!IS_LAND(g_map[t]) && k != 1) {
-            if (k == 0 && build(HUMAN, U_WARSHIP, t)) msg("Warship launched", C_GREEN);
-            if (k == 4) set_menu(M_MAIN);
-        } else if (k == 4)
-            set_menu(M_BUILD2);
-        else {
-            static const uint8_t types[4] = {U_CITY, U_PORT, U_FACTORY, U_POST};
-            bool up = has_struct(t), snapped = false;
-            if (k == 1 && !can_build(HUMAN, U_PORT, t)) {
+    case M_BUILD2:
+        if (u) {
+            bool up, snapped = false;
+            if (u == U_PORT && !can_build(HUMAN, U_PORT, t)) {
                 tile_t s = port_snap();
                 if (s != NO_TILE) {
                     curx = tx(s);
                     cury = ty(s);
                     r_follow_cursor();
-                    infoDirty = keysDirty = true;
+                    infoDirty = true;
                     t = s;
-                    up = has_struct(t);
                     snapped = true;
                 }
             }
-            if (build(HUMAN, types[k], t))
+            up = has_struct(t);
+            if (build(HUMAN, u, t)) {
                 msg(up ? "Upgraded" : snapped ? "Port placed on the nearest coast" : "Construction started",
                     C_GREEN);
-        }
-        keysDirty = true;
-        break;
-    case M_BUILD2:
-        if (k == 4)
-            set_menu(M_BUILD);
-        else if (k < 2) {
-            bool up = has_struct(t);
-            if (build(HUMAN, k ? U_SAM : U_SILO, t)) msg(up ? "Upgraded" : "Construction started", C_GREEN);
-            keysDirty = true;
+                stats_add(ST_BUILDS, !up);
+            }
         }
         break;
     case M_NUKE:
-        if (k == 4)
-            set_menu(M_MAIN);
-        else if (k < 3 && launch_nuke(HUMAN, U_ATOM + k, t))
+        if (u && launch_nuke(HUMAN, u, t)) {
             msg("Missile launched!", C_RED);
+            stats_add(ST_NUKES, 1);
+        }
         break;
     case M_MORE:
-        if (k == 0) set_menu(M_DIPLO);
         if (k == 1 && me->ratio > 10) me->ratio -= 10;
         if (k == 2 && me->ratio < 100) me->ratio += 10;
         if (k == 3) {
             info_screen();
-            gfx_FillScreen(C_BLACK);
+            map_redraw();
             r_request_full();
-            hud_invalidate();
-            hud_top();
-            infoDirty = keysDirty = true;
         }
         if (k == 4) speed = speed == 4 ? 1 : speed * 2;
-        keysDirty = true;
         break;
     case M_DIPLO:
-        if (k == 4)
-            set_menu(M_MAIN);
-        else
-            act_diplo(k);
+        act_diplo(k);
         break;
     case M_SHIP:
         if (k == 0) ship_order();
-        if (k == 4) set_menu(M_MAIN);
         break;
     case M_REQ:
         if (k < 2) {
@@ -1507,6 +1693,7 @@ static void softkey(uint8_t k)
         }
         break;
     }
+    keysDirty = true;
 }
 
 /* -------------------------------------------------------------------- play --- */
@@ -1524,10 +1711,26 @@ static void banner(const char *a, const char *b, uint8_t col)
 
 static void pause_banner(const char *sub) { banner("PAUSED", sub, C_YELLOW); }
 
+/* a menu shown with a banner over the map */
+static void menu_banner(uint8_t m, const char *a, const char *b, uint8_t col)
+{
+    set_menu(m);
+    r_frame();
+    banner(a, b, col);
+}
+
+/* back to the main menu with the game running; returns the time to tick from */
+static clock_t play_on(void)
+{
+    set_menu(M_MAIN);
+    r_request_full();
+    return clock();
+}
+
 /* Pause menu > Save. Only while you are still in the game. */
 static void act_save(void)
 {
-    if (!g_pl[HUMAN].alive || g_winner) {
+    if (!g_pl[HUMAN].alive) {
         pause_banner("The game is over");
         return;
     }
@@ -1536,6 +1739,7 @@ static void act_save(void)
         pause_banner("Not enough memory to save");
     else
         pause_banner(svInRam ? "Saved (in RAM: archive full)" : "Game saved");
+    stats_save();
 }
 
 /* returns true to go back to the title screen, false to quit; with resume,
@@ -1544,35 +1748,46 @@ static bool play(bool resume)
 {
     clock_t last, hudT = 0;
     uint8_t hudN = 0;
-    bool spawned = resume, ended = false, moved;
+    bool spawned = resume, moved;
+    uint8_t endSeen; /* end banners already shown: 1 defeat, 2 winner */
     const clock_t period = CLOCKS_PER_SEC / 10;
 
     if (!resume) {
 #ifdef CF_PERF
         PROF_BOOT(2, game_new(&cfg, 0xC0FFEEUL));
 #else
-        game_new(&cfg, (uint32_t)clock() * 2654435761UL + rtc_Time());
+        tutCfg.map = nMaps;
+        game_new(tutorial ? &tutCfg : &cfg, (uint32_t)clock() * 2654435761UL + rtc_Time());
 #endif
         PROF_BOOT(4, game_place_ai());
 #ifdef CF_PERF
         PROF_BOOT(3, path_ready());
 #endif
         zoom = 2;
-        curx = g_W / 2;
-        cury = g_H / 2;
+        cursor_set(g_W / 2, g_H / 2);
         speed = 1;
+        tutStep = 0;
+        tutText = 0;
+        if (tutorial) { /* the bots: tribes, on islands of their own */
+            uint8_t i;
+            for (i = 1; i < g_mi.nnations; i++)
+                game_spawn(add_player(PT_TRIBE, g_nat[i].name), TILE(g_nat[i].x, g_nat[i].y));
+            cursor_set(g_nat[0].x, g_nat[0].y);
+        }
     }
     r_player_colors();
     ui_layout();
     vy0 = topH;
-    vh = (uint8_t)(infoY - topH);
+    vh = (uint8_t)(infoY - topH - (tutorial ? 36 : 0)); /* room for the prompt */
     r_reset();
     r_center(curx, cury);
     spectate = false;
+    endSeen = g_winner ? 2 : 0; /* a loaded game played on after its winner */
+    stT0 = clock();
+    stats_base();
     reqUntil = 0;
     msgFrames = 0;
-    gfx_FillScreen(C_BLACK);
-    hud_top();
+    map_redraw();
 #ifdef CF_PERF
     if (!resume) {
         uint16_t k;
@@ -1630,49 +1845,45 @@ static bool play(bool resume)
         moved = false;
 
         /* cursor */
-        step = (held_long(K_UP) || held_long(K_DOWN) || held_long(K_LEFT) || held_long(K_RIGHT))
-                   ? (zoom == 1 ? 3 : (zoom == 2 ? 2 : 1))
-                   : 1;
+        step = 1;
+        for (i = K_UP; i <= K_RIGHT; i++)
+            if (held_long(i)) step = zoom < 4 ? 4 - zoom : 1;
         if (menu < M_PAUSE) {
-            if (rep(K_LEFT)) { curx = curx > step ? curx - step : 1; moved = true; }
-            if (rep(K_RIGHT)) { curx = curx + step < g_W - 1 ? curx + step : (uint16_t)(g_W - 2); moved = true; }
-            if (rep(K_UP)) { cury = cury > step ? cury - step : 1; moved = true; }
-            if (rep(K_DOWN)) { cury = cury + step < g_H - 1 ? cury + step : (uint16_t)(g_H - 2); moved = true; }
+            /* arrows move the cursor, 8 2 4 6 scroll the map: both in the
+             * order up down left right (K_UP..K_RIGHT, K_8..K_6) */
+            int s[2] = {0, 0};
+            uint8_t z = 0;
+            for (i = 0; i < 8; i++) {
+                bool y = !(i & 2);
+                int d;
+                if (!rep(K_UP + i)) continue;
+                if (i < 4) {
+                    d = (i & 1) ? step : -step;
+                    cursor_set(curx + (y ? 0 : d), cury + (y ? d : 0));
+                    moved = true;
+                } else {
+                    d = (y ? vh : SCR_W) / zoom / 4;
+                    s[!y] = (i & 1) ? d : -d;
+                }
+            }
             if (moved) r_follow_cursor();
 
             /* map scrolling */
-            {
-                int dx = 0, dy = 0, tw = SCR_W / zoom, th = vh / zoom;
-                if (rep(K_4)) dx = -tw / 4;
-                if (rep(K_6)) dx = tw / 4;
-                if (rep(K_8)) dy = -th / 4;
-                if (rep(K_2)) dy = th / 4;
-                if (dx || dy) {
-                    int ox = camx, oy = camy;
-                    camx += dx;
-                    camy += dy;
-                    r_clamp_cam();
-                    if (ox != camx || oy != camy) {
-                        /* drag the cursor along so it stays on screen; the
-                         * renderer slides the picture already drawn */
-                        int cx = (int)curx + camx - ox, cy = (int)cury + camy - oy;
-                        if (cx < 1) cx = 1;
-                        if (cx > (int)g_W - 2) cx = g_W - 2;
-                        if (cy < 1) cy = 1;
-                        if (cy > (int)g_H - 2) cy = g_H - 2;
-                        curx = (uint16_t)cx;
-                        cury = (uint16_t)cy;
-                        moved = true;
-                    }
+            if (s[0] || s[1]) {
+                int ox = camx, oy = camy;
+                camx += s[1];
+                camy += s[0];
+                r_clamp_cam();
+                if (ox != camx || oy != camy) {
+                    /* drag the cursor along so it stays on screen; the
+                     * renderer slides the picture already drawn */
+                    cursor_set((int)curx + camx - ox, (int)cury + camy - oy);
+                    moved = true;
                 }
             }
-            if (HIT(K_PLUS) && zoom < 8) {
-                zoom <<= 1;
-                r_center(curx, cury);
-                set_menu(menu);
-            }
-            if (HIT(K_MINUS) && zoom > 1) {
-                zoom >>= 1;
+            if (HIT(K_PLUS) && zoom < 8) zoom <<= 1, z = 1;
+            if (HIT(K_MINUS) && zoom > 1) zoom >>= 1, z = 1;
+            if (z) {
                 r_center(curx, cury);
                 set_menu(menu);
             }
@@ -1682,13 +1893,14 @@ static bool play(bool resume)
             if (menu == M_MAIN || menu == M_BUILD || menu == M_DIPLO) keysDirty = true;
         }
 
-        /* soft keys */
-        for (i = 0; i < 5; i++) {
+        /* soft keys, then CLEAR as a sixth (K_CLEAR follows K_F5) */
+        for (i = 0; i < 6; i++) {
             if (!HIT(K_F1 + i)) continue;
             if (menu == M_SPAWN) {
                 if (i == 0) {
-                    if (game_spawn(HUMAN, TILE(curx, cury))) {
+                    if (game_spawn(HUMAN, cur_tile())) {
                         path_ready(); /* the rest of the route guide, if any */
+                        stats_new_game();
                         spawned = true;
                         last = clock();
                         set_menu(M_MAIN);
@@ -1696,31 +1908,28 @@ static bool play(bool resume)
                     } else
                         msg("Pick free land away from others", C_YELLOW);
                 }
-                if (i == 4) return true;
+                if (i >= 4) return true;
             } else if (menu == M_PAUSE) {
-                if (i == 0) {
-                    set_menu(M_MAIN);
-                    last = clock();
-                    r_request_full();
-                }
+                if (i == 0 || i == 5) last = play_on();
                 if (i == 1) {
-                    help_screen();
-                    gfx_FillScreen(C_BLACK);
-                    hud_top();
+                    help_screen(false);
+                    map_redraw();
                     r_full();
                     pause_banner("");
-                    infoDirty = keysDirty = true;
                 }
-                if (i == 2) act_save();
+                if (i == 2 && !tutorial) act_save();
                 if (i == 4) return true;
             } else if (menu == M_END) {
-                if (i == 0) return true;
-                if (i == 1 && !spectate) {
-                    spectate = true;
-                    set_menu(M_MAIN);
-                    last = clock();
-                    r_request_full();
+                if (i == 0 || i == 5) return true;
+                if (i == 1) { /* Continue (still alive) or Watch */
+                    spectate = !g_pl[HUMAN].alive;
+                    last = play_on();
                 }
+            } else if (i == 5) {
+                if (menu == M_MAIN)
+                    menu_banner(M_PAUSE, "PAUSED", "", C_YELLOW);
+                else if (menu != M_REQ)
+                    set_menu(M_MAIN);
             } else if (!spectate)
                 softkey(i);
         }
@@ -1728,31 +1937,18 @@ static bool play(bool resume)
             if (menu == M_MAIN) act_attack(false);
             else if (menu == M_SHIP) ship_order();
         }
-        if (HIT(K_CLEAR)) {
-            if (menu == M_MAIN) {
-                set_menu(M_PAUSE);
-                r_frame();
-                pause_banner("");
-            } else if (menu == M_SPAWN || menu == M_END)
-                return true;
-            else if (menu == M_PAUSE) {
-                set_menu(M_MAIN);
-                last = clock();
-                r_request_full();
-            } else if (menu != M_REQ)
-                set_menu(M_MAIN);
-        }
 
         /* simulation */
         if (spawned && menu < M_SPAWN) {
-            clock_t now = clock();
+            clock_t now = clock(), per = period / speed;
             uint8_t n = 0;
             /* catching up: at most `speed` ticks a frame, and none started
              * after a tenth of a second (slow ticks slow the game down rather
              * than freeze the screen and the keys) */
-            while ((clock_t)(now - last) >= period / speed && n < speed &&
+            while ((clock_t)(now - last) >= per && n < speed &&
                    (clock_t)(clock() - now) < period) {
                 game_tick();
+                stats_tick();
 #ifdef CF_SELFTEST
                 if (g_tick == 500) self_test();
 #endif
@@ -1764,7 +1960,7 @@ static bool play(bool resume)
                         if (g_tick == benchAt[q]) benchCk[q] = sim_checksum();
                 }
 #endif
-                last += period / speed;
+                last += per;
                 n++;
             }
             if ((clock_t)(now - last) > period * 3) last = now;
@@ -1813,33 +2009,33 @@ static bool play(bool resume)
 #ifdef CF_PERF
             if (0) { /* benchmark: leave requests pending, as the PC harness does */
 #else
-            if (menu == M_REQ && ((long)(clock() - reqUntil) >= 0 || !MASKBIT(g_pl[HUMAN].reqFrom, reqPlayer))) {
+            if (menu == M_REQ && ((long)(clock() - reqUntil) >= 0 || !mbit(&g_pl[HUMAN].reqFrom, reqPlayer))) {
 #endif
-                if (MASKBIT(g_pl[HUMAN].reqFrom, reqPlayer)) ally_answer(reqPlayer, HUMAN, false);
+                if (mbit(&g_pl[HUMAN].reqFrom, reqPlayer)) ally_answer(reqPlayer, HUMAN, false);
                 set_menu(menuBack);
             }
             if (menu == M_SHIP && (r_sel < 0 || g_un[r_sel].type != U_WARSHIP ||
                                    g_un[r_sel].owner != HUMAN))
                 set_menu(M_MAIN);
-            if (!ended && !spectate && !g_pl[HUMAN].alive) {
-                ended = true;
-                set_menu(M_END);
-                r_frame();
-                banner("DEFEAT", "Your nation has fallen", C_RED);
-            } else if (g_winner && menu != M_END) {
-                spectate = true;
-                set_menu(M_END);
-                r_frame();
-                if (g_winner == HUMAN)
-                    banner("VICTORY!", "You rule the world", C_GREEN);
-                else
-                    banner("GAME OVER", g_pl[g_winner].name, C_YELLOW);
+            if (!(endSeen & 1) && !spectate && !g_pl[HUMAN].alive) {
+                endSeen |= 1;
+                if (g_winner != HUMAN) stats_add(ST_LOST, 1);
+                menu_banner(M_END, "DEFEAT", "Your nation has fallen", C_RED);
+            } else if (g_winner && !(endSeen & 2)) {
+                endSeen |= 2;
+                if (g_winner == HUMAN) {
+                    stats_add(ST_WON, 1);
+                    if (g_cfg.teams == 1) stats_add(ST_PURG, 1);
+                    menu_banner(M_END, "VICTORY!", g_cfg.teams == 1 ? "You beat them all" : g_cfg.teams ? "Your team rules the world" : "You rule the world", C_GREEN);
+                } else
+                    menu_banner(M_END, "GAME OVER", g_pl[g_winner].name, C_YELLOW);
             }
         }
 
         /* while the player picks a start, build the route guide a row at a time */
         if (menu == M_SPAWN) path_prepare_step();
         if (menu < M_PAUSE) r_frame();
+        if (tutorial) tut_update();
 #ifdef CF_PERF
         clock_t hudT0 = clock();
         if (infoDirty || keysDirty) perfDirty = true;
@@ -1879,27 +2075,37 @@ int main(void)
     gfx_SetTextBGColor(255);
     if (!mem) {
         hud_panel();
-        hud_center("Not enough free RAM", 100, C_YELLOW);
-        hud_center("CalcFront needs 21K of free RAM", 120, C_WHITE);
-        hud_center("press any key", 150, C_DIM);
+        hud_center("Not enough free RAM", 30, C_YELLOW);
+        hud_center("CalcFront needs 21K of free RAM", 50, C_WHITE);
+        hud_center("1. Archive your programs and variables:", 76, C_WHITE);
+        hud_center("2nd + (mem), 2, 1, then enter on each item", 90, C_WHITE);
+        hud_center("(a * in front of a name means archived)", 104, C_DIM);
+        hud_center("2. Still not enough? Reset the RAM:", 130, C_WHITE);
+        hud_center("2nd + (mem), 7, 1, 2", 144, C_WHITE);
+        hud_center("Resetting the RAM DELETES everything", 166, C_RED);
+        hud_center("that is not archived!", 180, C_RED);
+        hud_center("press any key", 210, C_DIM);
         wait_key();
         gfx_End();
         return 0;
     }
     find_maps();
     settings_load();
+    stats_load();
     for (;;) {
         uint8_t t = title_screen();
+        bool more;
         if (!t) break;
+        tutorial = t == 3;
         if (t == 2) {
             hud_panel();
             hud_center("Loading...", 110, C_WHITE);
             if (!load_game()) continue;
-            if (!play(true)) break;
+        } else if (!tutorial && !setup_screen())
             continue;
-        }
-        if (!setup_screen()) continue;
-        if (!play(false)) break;
+        more = play(t == 2);
+        stats_save();
+        if (!more) break;
     }
     gfx_End();
     ti_Delete(TMP_VAR);

@@ -3,7 +3,8 @@ https://github.com/ArthusPVP/CalcFront
 
 WHAT IS IN THIS ZIP
   CALCFRNT.8xp   the game
-  maps/*.8xv     the 16 maps (send all of them, or only the ones you want)
+  CFTUTOR.8xv    the tutorial (title screen: Help, then Tutorial)
+  maps/*.8xv     the 24 maps (send all of them, or only the ones you want)
 
 1. INSTALL THE CE C LIBRARIES FIRST (required, free)
    CalcFront needs the standard "CE C libraries" (graphx, keypadc, fileioc, ...).
@@ -13,8 +14,8 @@ WHAT IS IN THIS ZIP
    "Need LibLoad".
 
 2. SEND THE GAME AND THE MAPS
-   Use TI Connect CE (Windows/macOS) or TiLP (Linux) to send CALCFRNT.8xp and
-   the CF*.8xv files from the maps folder. Sending them to the Archive is fine
+   Use TI Connect CE (Windows/macOS) or TiLP (Linux) to send CALCFRNT.8xp,
+   CFTUTOR.8xv and the CF*.8xv files from the maps folder. Sending them to the Archive is fine
    and recommended: it keeps your RAM free.
 
 3. RUN IT
@@ -24,9 +25,21 @@ WHAT IS IN THIS ZIP
      arTIfiCE (https://yvantt.github.io/arTIfiCE/) brings them back; check its
      page for the OS versions it supports.
 
-   The game needs about 125 KB of free RAM while it runs (104 KB for the
-   program, 20 KB of work memory). Archive other programs if you get "Not
-   enough free RAM" or a memory error.
+   The game needs about 130 KB of free RAM while it runs (108 KB for the
+   program, 21 KB of work memory).
+
+NOT ENOUGH FREE RAM / ERR:MEMORY
+  1. Archive your other programs and variables (this keeps them):
+     [2nd] [+] (mem), [2] Mem Management, [1] All, then [enter] on each item.
+     A * in front of a name means it is archived.
+  2. Still not enough: reset the RAM: [2nd] [+] (mem), [7] Reset, [1] All RAM,
+     [2] Reset.
+     !!! WARNING: RESETTING THE RAM DELETES EVERYTHING THAT IS NOT ARCHIVED
+     !!! (programs, lists, pictures...). Do step 1 first.
+
+TUTORIAL
+  On the title screen press [zoom] (Help), then [zoom] (Tutorial). Each step
+  shows what to do above the bottom bar. [clear] then Quit leaves it.
 
 CONTROLS
   arrows          move the cursor        8 4 6 2   scroll the map

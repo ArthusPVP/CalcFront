@@ -11,7 +11,9 @@ HAS_PRINTF = NO
 # No automatic inlining: inlining big functions into their callers makes the
 # eZ80 code larger and spills more registers. Hot little helpers are marked
 # always_inline (FORCE_INLINE) in the source instead.
-CFLAGS = -Wall -Wextra -Oz -fno-inline-functions -fno-jump-tables
+# version shown on the title screen: the tag (v1.0.0) or the short commit hash
+CF_VERSION ?= $(shell git describe --tags --match "v*" --exact-match 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || echo dev)
+CFLAGS = -Wall -Wextra -Oz -fno-inline-functions -fno-jump-tables -DCF_VERSION=\"$(CF_VERSION)\"
 CXXFLAGS = -Wall -Wextra -Oz -fno-inline-functions -fno-jump-tables
 LTOFLAGS = $(CFLAGS)
 

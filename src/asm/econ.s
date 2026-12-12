@@ -198,10 +198,9 @@ _calc_max:
 	push	bc
 	ld	c, 154
 	call	mulq8_lg
-	ld	a, h
-	add	a, 8
-	ld	h, a
-	call	exp2_24			; e = 2^((lg * 154 >> 8) / 256 + 8) < 2^22
+	ld	de, 2048 - 406		; + 8, and / 3 (issue #24)
+	add	hl, de
+	call	exp2_24			; e = 2^(((lg * 154 >> 8) - 406) / 256 + 8) < 2^22
 	; (e >> 5) * 125 + (((e & 31) * 125) >> 5) = e * 1000 >> 8, and
 	; e * 1000 = ((e << 7) - 3e) << 3 < 2^32
 	push	hl

@@ -47,6 +47,7 @@ jobs:
           mkdir -p dist/CalcFront/maps
           cp bin/CALCFRNT.8xp dist/CalcFront/
           cp maps/calc/*.8xv dist/CalcFront/maps/
+          mv dist/CalcFront/maps/CFTUTOR.8xv dist/CalcFront/
           cp maps/LICENSE.md dist/CalcFront/maps/LICENSE.md
           cp packaging/README.txt dist/CalcFront/README.txt
           cp LICENSE dist/CalcFront/LICENSE.txt
@@ -64,7 +65,7 @@ jobs:
             echo "## CalcFront built"
             echo
             echo "Download **CalcFront** from the artifacts of this run: it contains"
-            echo "\`CALCFRNT.8xp\` (the game) and \`maps/*.8xv\` (all $(ls maps/calc/*.8xv | wc -l) maps)."
+            echo "\`CALCFRNT.8xp\` (the game), \`CFTUTOR.8xv\` (the tutorial) and \`maps/*.8xv\` (all $(ls dist/CalcFront/maps/*.8xv | wc -l) maps)."
             echo
             echo "> **You also need the CE C libraries** (graphx, keypadc, fileioc...)."
             echo "> Download \`clibs.8xg\` from <${CLIBS_URL}> and send it to your calculator"

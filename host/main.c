@@ -1,6 +1,7 @@
 /* PC harness: runs the CalcFront simulation natively for testing.
  *   cfhost <map-id> <difficulty> <nations> <tribes> <ticks> <seed> [frameEvery] [outdir]
  * Environment: CF_SIZE=1 large map, CF_GOLD / CF_TROOPS = multiplier index (1 = x1),
+ *              CF_TEAMS=n team mode (1 purgatory, n >= 2 teams),
  *              CF_QUIET=1 one summary line only,
  *              CF_SAVE=n save at tick n, load it back, compare the state, go on.
  * Player 1 (normally the human) is driven by the nation AI here. */
@@ -190,7 +191,7 @@ static void check(void)
                     exit(1);
                 }
             }
-        } else if (b & ~T_COMP) {
+        } else if ((b & ~T_COMP) && b != T_VOID) {
             printf("!! scratch bits left on water tile %u\n", i);
             exit(1);
         }
@@ -306,6 +307,7 @@ int main(int argc, char **argv)
     cfg.size = (uint8_t)envi("CF_SIZE", 0);
     cfg.goldMul = (uint8_t)envi("CF_GOLD", 1);
     cfg.troopMul = (uint8_t)envi("CF_TROOPS", 1);
+    cfg.teams = (uint8_t)envi("CF_TEAMS", 0);
     ticks = atol(argv[5]);
     seed = atol(argv[6]);
     if (argc > 7) every = atol(argv[7]);
@@ -376,10 +378,14 @@ int main(int argc, char **argv)
                un[U_BOAT], un[U_TRADE], un[U_WARSHIP], un[U_TRAIN]);
         for (i = 1; i <= g_nplayers; i++)
             if (g_pl[i].alive)
-                printf("  %-13s t%d tiles=%5u troops=%7lu/%7lu (+%lu/s) gold=%9lu\n", g_pl[i].name,
+            {
+                printf("  %-13s t%d tiles=%5u troops=%7lu/%7lu (+%lu/s) gold=%9lu", g_pl[i].name,
                        g_pl[i].type, g_pl[i].tiles, (unsigned long)g_pl[i].troops / 10,
                        (unsigned long)g_pl[i].maxTroops / 10, (unsigned long)g_pl[i].growth,
                        (unsigned long)g_pl[i].gold);
+                if (g_cfg.teams) printf(" team=%u", g_pl[i].team);
+                printf("\n");
+            }
         report();
     }
     return 0;

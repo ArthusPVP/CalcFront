@@ -420,6 +420,9 @@ _paint_rect:
 	jr	.Lc_store
 .Lc_water:
 	ld	a, C_OCEAN
+	bit	3, c			; T_VOID: out-of-play land
+	jr	z, .Lc_store
+	ld	a, C_VOID
 	jr	.Lc_store
 .Lc_neutral:
 	ld	a, c			; terrain t (1..3) + 4 * fallout

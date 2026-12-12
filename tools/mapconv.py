@@ -15,7 +15,9 @@ File layout (little endian):
 Tile byte, row stride = map width:
   bits 5-6  terrain: 0 water, 1 plains, 2 highland, 3 mountain
   land : bits 0-4 owner (0 in the file), bit 7 fallout
-  water: bits 0-2 water body id (1-7 = navigable, 0 = lake / map frame)
+  water: bits 0-2 water body id (1-7 = navigable, 0 = lake / map frame),
+         bit 3 void (with id 0): land outside the playable area, OpenFront's
+         impassable terrain (land of magnitude 31), drawn as the background
 The outer frame is always water with body id 0, so ships never leave the map.
 """
 import json
@@ -53,12 +55,21 @@ MAPS = [
     ("pangaea", "CFPANGEA", "Pangaea", False),
     ("mars", "CFMARS", "Mars", True),
     ("france", "CFFRANCE", "France", True),
+    ("antarctica", "CFANTARC", "Antarctica", True),
+    ("china", "CFCHINA", "China", True),
+    ("germany", "CFGERMNY", "Germany", True),
+    ("unitedstates", "CFUSA", "United States", True),
+    ("russia", "CFRUSSIA", "Russia", True),
+    ("turkiye", "CFTURKIY", "Turkiye", True),
+    ("indiansubcontinent", "CFINDIA", "India", True),
+    ("thebox", "CFBOX", "The Box", True),
 ]
 
 NORMAL_MAXDIM = 256
 # square maps reach the tile limit at 252x252: a smaller Normal (the tiles of a
 # 256x128 one) leaves that size for the Large version
-NORMAL_MAXDIM_OF = {"france": 181}
+NORMAL_MAXDIM_OF = {"france": 181, "antarctica": 181, "thebox": 181, "germany": 183,
+                    "china": 191, "indiansubcontinent": 191}
 LARGE_TILES = 64000      # w*h must stay below 65535 (16-bit tile index)
 MIN_W = 128              # the game's row lookup needs maps at least 128 wide
 MAX_H = 512
@@ -112,11 +123,13 @@ def label_water(water):
     return lab, sizes
 
 
-def build_variant(land0, mag0, w, h):
+def build_variant(land0, void0, mag0, w, h):
     frac, avgmag = downsample(land0, mag0, w, h)
     land = frac >= 0.45
     land[0, :] = land[-1, :] = False
     land[:, 0] = land[:, -1] = False
+    vfrac = downsample(void0, mag0, w, h)[0]
+    void = ~land & (vfrac > 1 - frac - vfrac)  # more void than water
 
     terr = np.zeros((h, w), np.uint8)
     terr[land] = 1
@@ -124,10 +137,21 @@ def build_variant(land0, mag0, w, h):
     terr[land & (avgmag >= 20)] = 3
 
     # water bodies, ignoring the frame (which stays id 0)
-    inner = ~land
+    inner = ~land & ~void
     inner[0, :] = inner[-1, :] = False
     inner[:, 0] = inner[:, -1] = False
     lab, sizes = label_water(inner)
+    # water that touches no playable land (lakes inside the void) is void too
+    near = land.copy()
+    near[1:] |= land[:-1]
+    near[:-1] |= land[1:]
+    near[:, 1:] |= land[:, :-1]
+    near[:, :-1] |= land[:, 1:]
+    lone = inner & ~np.isin(lab, lab[near & inner])
+    if lone.any():
+        void |= lone
+        inner &= ~lone
+        lab, sizes = label_water(inner)
     order = sorted(range(1, len(sizes)), key=lambda i: -sizes[i])
     comp = np.zeros((h, w), np.uint8)
     for rank, i in enumerate(order[:7]):
@@ -135,13 +159,13 @@ def build_variant(land0, mag0, w, h):
             break
         comp[lab == i] = rank + 1
 
-    tiles = ((terr << 5) | np.where(land, 0, comp)).astype(np.uint8)
-    return tiles, land, terr, comp
+    tiles = ((terr << 5) | np.where(land, 0, comp) | (void << 3)).astype(np.uint8)
+    return tiles, land, terr, comp, void
 
 
 def zx0(data):
-    tmp_raw = os.path.join(OUT_CALC, "_tmp.raw")
-    tmp_zx = os.path.join(OUT_CALC, "_tmp.zx0")
+    tmp_raw = os.path.join(OUT_CALC, f"_tmp{os.getpid()}.raw")  # per process: runs can go in parallel
+    tmp_zx = os.path.join(OUT_CALC, f"_tmp{os.getpid()}.zx0")
     open(tmp_raw, "wb").write(data)
     subprocess.run([CONVBIN, "-j", "bin", "-k", "bin", "-c", "zx0", "-i", tmp_raw,
                     "-o", tmp_zx, "-l", "1"], check=True, stdin=subprocess.DEVNULL)
@@ -151,10 +175,11 @@ def zx0(data):
     return out
 
 
-def preview(path, terr, land, comp, nations, w, h):
+def preview(path, terr, land, comp, void, nations, w, h):
     pal = np.array([[40, 70, 140], [150, 190, 110], [190, 180, 120], [230, 230, 225]], np.uint8)
     img = pal[terr]
     img[(~land) & (comp == 0)] = [30, 50, 100]
+    img[void] = [10, 10, 16]
     for fx, fy, _ in nations:
         x, y = min(w - 1, fx * w >> 16), min(h - 1, fy * h >> 16)
         img[y, x] = [255, 0, 0]
@@ -170,6 +195,8 @@ def convert(mid, var, disp, large):
     raw = raw[: W0 * H0].reshape(H0, W0)
     land0 = (raw & 0x80) != 0
     mag0 = (raw & 0x1F).astype(np.float32)
+    void0 = land0 & (mag0 == 31)  # OpenFront's impassable terrain
+    land0 &= ~void0
 
     sizes = []
     maxdim = NORMAL_MAXDIM_OF.get(mid, NORMAL_MAXDIM)
@@ -190,11 +217,10 @@ def convert(mid, var, disp, large):
 
     variants = []
     for w, h in sizes:
-        tiles, land, terr, comp = build_variant(land0, mag0, w, h)
-        variants.append((w, h, tiles, land, terr, comp))
+        variants.append((w, h) + build_variant(land0, void0, mag0, w, h))
 
     # nations: snap to land on the normal variant, store as fractions
-    w, h, _, land, _, _ = variants[0]
+    w, h, _, land, _, _, _ = variants[0]
     nations = []
     used = []
     for n in man["nations"]:
@@ -228,7 +254,7 @@ def convert(mid, var, disp, large):
         hdr_len = 4 + 16 + 2 + nvar * 10 + 1 + len(nations) * (4 + NAME_LEN)
         out = b"CFM2" + disp.encode()[:15].ljust(16, b"\0") + bytes([comp_flag, nvar])
         off = hdr_len
-        for (w, h, tiles, land, _, _), blob in zip(variants, blobs):
+        for (w, h, tiles, land, _, _, _), blob in zip(variants, blobs):
             nland = int(land.sum())
             scale = man["map"]["num_land_tiles"] / max(nland, 1)
             out += struct.pack("<HHHHH", w, h, nland, min(65535, int(scale * 16)), off)
@@ -251,11 +277,11 @@ def convert(mid, var, disp, large):
                    stdin=subprocess.DEVNULL)
     os.remove(tmp)
 
-    for i, (w, h, _, land, terr, comp) in enumerate(variants):
+    for i, (w, h, _, land, terr, comp, void) in enumerate(variants):
         preview(os.path.join(OUT_PREV, mid + ("_large" if i else "") + ".png"),
-                terr, land, comp, nations, w, h)
+                terr, land, comp, void, nations, w, h)
 
-    desc = "  ".join(f"{w}x{h} land={int(l.sum())}" for w, h, _, l, _, _ in variants)
+    desc = "  ".join(f"{w}x{h} land={int(l.sum())} void={int(v.sum())}" for w, h, _, l, _, _, v in variants)
     print(f"{mid:14s} {desc}  nations={len(nations):2d} appvar={len(calc):5d}B")
 
 

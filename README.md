@@ -1,5 +1,8 @@
 # CalcFront
 
+| ![CalcFront: Paint the map red](docs/banner_red.png) | ![CalcFront: Conquer the world, one tile at a time](docs/banner_world.png) |
+|:-:|:-:|
+
 **A territory conquest strategy game for the TI-84 Plus CE, inspired by
 [OpenFront](https://openfront.io).** Spawn anywhere on a real-world map, grow your
 army, push your borders, build ports, factories and railways, fight at sea, sign
@@ -21,9 +24,10 @@ alliances (and break them), and launch nukes, against up to 30 computer players.
 
 ## Features
 
-- **16 maps converted from OpenFront**: World, Europe, Africa, Asia, North America,
+- **24 maps converted from OpenFront**: World, Europe, Africa, Asia, North America,
   South America, Oceania, MENA, Britannia, Japan, Black Sea, Italia, Australia,
-  Pangaea, Mars and France. Eight of them also come in a **Large** version with about
+  Pangaea, Mars, France, Antarctica, China, Germany, United States, Russia, Turkiye,
+  India and The Box. Sixteen of them also come in a **Large** version with about
   twice as many tiles (World goes from 256×128 to 357×178).
 - **Computer opponents**: *nations* (smart AI, with the real names and start
   positions from each map) and *tribes* (the passive grey bots of OpenFront).
@@ -33,7 +37,8 @@ alliances (and break them), and launch nukes, against up to 30 computer players.
   tribes (up to 30 players in total), gold multiplier and troop multiplier
   (×0.5 to ×5).
 - **OpenFront's rules**, scaled to the smaller maps:
-  - troop cap `2·(tiles^0.6·1000 + 50000)` plus cities, troop growth that is fastest
+  - troop cap `2·(tiles^0.6·1000/3 + 50000)` plus cities (land counts a third as
+    much as in OpenFront, so cities matter), troop growth that is fastest
     around half of your cap, troops shown divided by 10 like in OpenFront;
   - an **OpenFront-style troop bar**: growth per second, troops at home (blue),
     troops out attacking (orange), cap, gold and land share;
@@ -52,7 +57,9 @@ alliances (and break them), and launch nukes, against up to 30 computer players.
     (here 10 times stronger than in OpenFront: each of the 28 warheads destroys
     10 times the area, one warhead per tick);
   - **alliances** (5 minutes), alliance requests, betrayal, targets, embargoes;
-  - win by owning 80% of the land.
+  - land you fully surround (no coast, not an ally's) becomes yours;
+  - win by owning 80% of the land, then play on if you like; once defeated,
+    watch the rest of the game.
 - **Save and resume**: save from the pause menu, continue from the title screen.
 - **A clean screen** with only what you need, more in *More > Info*, and a hidden
   **pro mode** that shows every number (see [Pro mode](#pro-mode)).
@@ -65,12 +72,13 @@ alliances (and break them), and launch nukes, against up to 30 computer players.
 1. **Download** `CalcFront.zip` from the
    [Releases](https://github.com/ArthusPVP/CalcFront/releases) page (or from the
    artifacts of the latest [Actions](https://github.com/ArthusPVP/CalcFront/actions) run).
-   It contains `CALCFRNT.8xp` (the game) and `maps/*.8xv` (the maps).
+   It contains `CALCFRNT.8xp` (the game), `CFTUTOR.8xv` (the tutorial) and
+   `maps/*.8xv` (the maps).
 2. **Download the CE C libraries**: `clibs.8xg` from
    **https://github.com/CE-Programming/libraries/releases/latest**.
    CalcFront needs them (graphx, keypadc, fileioc...); without them the game
    shows *Need LibLoad*.
-3. **Send** `clibs.8xg`, `CALCFRNT.8xp` and the `CF*.8xv` map files to the
+3. **Send** `clibs.8xg`, `CALCFRNT.8xp`, `CFTUTOR.8xv` and the `CF*.8xv` map files to the
    calculator with [TI Connect CE](https://education.ti.com/en/products/computer-software/ti-connect-ce-sw)
    or [TiLP](https://github.com/debrouxl/tilp_and_gfm). Sending them to the
    Archive is fine and recommended. You can skip maps you don't want.
@@ -81,12 +89,30 @@ alliances (and break them), and launch nukes, against up to 30 computer players.
      [arTIfiCE](https://yvantt.github.io/arTIfiCE/) brings them back; check its
      page for the OS versions it supports.
 
-The game needs about **125 KB of free RAM** while it runs (104 KB of program
-code plus 20 KB of work memory, which it creates as a temporary `CFTMP`
-variable and deletes on exit). Archive other programs and variables if you get
-*Not enough free RAM* or *ERR:MEMORY*.
+The game needs about **130 KB of free RAM** while it runs (108 KB of program
+code plus 21 KB of work memory, which it creates as a temporary `CFTMP`
+variable and deletes on exit).
+
+### *Not enough free RAM* or *ERR:MEMORY*
+
+1. **Archive** your other programs and variables: this keeps them. Press
+   `2nd` `+` (mem), `2` (Mem Management/Delete), `1` (All), then `enter` on
+   each item: a `*` in front of its name means it is in the archive. Check the
+   free RAM at the top of that screen.
+2. Still not enough? **Reset the RAM**: `2nd` `+` (mem), `7` (Reset), `1`
+   (All RAM), `2` (Reset).
+
+> [!CAUTION]
+> **Resetting the RAM deletes everything that is not archived**: programs,
+> lists, matrices, pictures, saved games in RAM. Archive what you want to keep
+> first (step 1).
 
 ## How to play
+
+New to the game? On the title screen press **Help**, then **Tutorial**
+(`zoom`): a short game on a small map of islands that walks you through
+starting, attacking, building, boats, alliances and nukes, one step at a time
+(needs `CFTUTOR.8xv`). `clear` then **Quit** leaves it at any time.
 
 Pick a map and the options, choose where to start with the cursor, then grow.
 Attack free land first, build cities to raise your troop cap, ports and
@@ -184,12 +210,23 @@ and the game clock. The same code turns it off; the choice is remembered.
 | Pangaea | 252×252 | | 28 |
 | Mars | 256×128 | 357×178 | 6 |
 | France | 181×181 | 252×252 | 25 |
+| Antarctica | 181×181 | 252×252 | 28 |
+| China | 191×172 | 266×239 | 34 |
+| Germany | 183×179 | 255×249 | 16 |
+| United States | 256×142 | 340×187 | 40 |
+| Russia | 256×135 | 348×183 | 40 |
+| Turkiye | 256×115 | 376×169 | 30 |
+| India | 172×191 | 240×266 | 40 |
+| The Box | 181×181 | 252×252 | 13 |
 
-Each map is one AppVar (`CFxxxxxx.8xv`, 2–12 KB) holding all its sizes. A map
+Each map is one AppVar (`CFxxxxxx.8xv`, up to 12 KB) holding all its sizes. A map
 holds at most 64,000 tiles (the limit of 16-bit tile indices and of the free
 half of the screen memory where the map lives). Africa is already at that size,
-so it has no Large version. France gets a smaller Normal size instead, so that
-its Large version can use the whole limit. Previews are in [`maps/preview`](maps/preview).
+so it has no Large version. France, Antarctica, China, Germany, India and The Box
+get a smaller Normal size instead, so that their Large version can use the whole
+limit. Land outside the play area (OpenFront's impassable terrain, such as the
+countries around France) is drawn dark, cannot be taken and is not counted.
+Previews are in [`maps/preview`](maps/preview).
 
 ## Building from source
 
@@ -211,6 +248,9 @@ tools/fetch_maps.sh
 ```bash
 python3 tools/mapconv.py
 ```
+
+The tutorial's map and texts are made by `python3 tools/tutorial.py`
+(`maps/calc/CFTUTOR.8xv`; the release puts it next to the program).
 
 Every push to `main` is built by [GitHub Actions](.github/workflows/build.yml),
 which packages the game, the maps and install notes into `CalcFront.zip` and

@@ -29,7 +29,7 @@ bool railOn;           /* any railway to draw */
 
 #define DQ 1024
 static tile_t dq[DQ];
-static uint16_t dqh, dqn;
+static unsigned dqh, dqn;
 #define SQ 32
 static tile_t sq[SQ];
 static uint8_t sqn;
@@ -42,8 +42,6 @@ static uint8_t drawnLevel[MAX_UNITS];
 static int curSX = -100, curSY, curRing;
 
 /* ----------------------------------------------------------- palette --- */
-static void pal(uint8_t i, uint8_t r, uint8_t g, uint8_t b) { gfx_palette[i] = gfx_RGBTo1555(r, g, b); }
-
 static const uint8_t nationRGB[20][3] = {
     {255, 150, 0}, {250, 220, 40}, {170, 60, 200}, {0, 190, 190}, {255, 105, 180},
     {120, 70, 30}, {60, 120, 255}, {20, 130, 60}, {190, 255, 90}, {130, 0, 60},
@@ -72,7 +70,7 @@ void r_palette(void)
     for (i = 0; i < 256; i++) {
         uint8_t b = (uint8_t)i, t = (b >> 5) & 3, c;
         if (!t)
-            c = C_OCEAN;
+            c = (b & T_VOID) ? C_VOID : C_OCEAN;
         else if (b & T_OWNER)
             c = C_FILL + (b & T_OWNER);
         else
@@ -82,22 +80,38 @@ void r_palette(void)
     build_masks();
 }
 
+/* palette entry i = c * k / 9 (each of r, g, b); the result also in palRGB */
+static uint8_t palRGB[3];
+static void pal(uint8_t i, const uint8_t *c, uint8_t k)
+{
+    uint8_t j;
+    for (j = 0; j < 3; j++) palRGB[j] = (uint8_t)(c[j] * k / 9);
+    gfx_palette[i] = gfx_RGBTo1555(palRGB[0], palRGB[1], palRGB[2]);
+}
+
 void r_player_colors(void)
 {
-    uint8_t p, n = 0;
+    /* team colours: yours (red), blue, yellow, green, purple, orange... with
+     * each next member of a team a little darker */
+    static const uint8_t teamCol[11] = {6, 1, 7, 2, 0, 3, 4, 5, 8, 9, 11};
+    static const uint8_t youRGB[3] = {235, 45, 45};
+    uint8_t p, n = 0, members[MAXP / 2] = {0}, grey[3], fillc[3];
     for (p = 1; p < MAXP; p++) {
-        uint8_t r, g, b;
-        if (p == HUMAN) {
-            r = 235; g = 45; b = 45;
+        uint8_t k = 9, t = g_pl[p].team;
+        const uint8_t *c;
+        if (g_cfg.teams >= 2 && t) {
+            c = t == 1 ? youRGB : nationRGB[teamCol[(t - 2) % 11]];
+            k = (uint8_t)(9 - members[t]++ % 6);
+        } else if (p == HUMAN) {
+            c = youRGB;
         } else if (g_pl[p].type == PT_TRIBE) {
-            r = g = b = (uint8_t)(100 + (p * 37) % 80);
-        } else {
-            const uint8_t *c = nationRGB[n % 20];
-            n++;
-            r = c[0]; g = c[1]; b = c[2];
-        }
-        pal(C_FILL + p, r, g, b);
-        pal(C_BORDER + p, (uint8_t)(r * 5 / 9), (uint8_t)(g * 5 / 9), (uint8_t)(b * 5 / 9));
+            grey[0] = grey[1] = grey[2] = (uint8_t)(100 + (p * 37) % 80);
+            c = grey;
+        } else
+            c = nationRGB[n++ % 20];
+        pal(C_FILL + p, c, k);
+        memcpy(fillc, palRGB, 3);
+        pal(C_BORDER + p, fillc, 5);
     }
 }
 
@@ -325,16 +339,13 @@ __attribute__((noinline)) static void px(int x, int y, uint8_t c)
 __attribute__((noinline)) static void fill(int x0, int y0, int w, int h, uint8_t c)
 {
     uint8_t *p;
-    if (x0 < 0) {
-        w += x0;
-        x0 = 0;
-    }
-    if (y0 < 0) {
-        h += y0;
-        y0 = 0;
-    }
-    if (x0 + w > SCR_W) w = SCR_W - x0;
-    if (y0 + h > vh) h = vh - y0;
+    int x1 = x0 + w, y1 = y0 + h;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > SCR_W) x1 = SCR_W;
+    if (y1 > vh) y1 = vh;
+    w = x1 - x0;
+    h = y1 - y0;
     if (w <= 0 || h <= 0) return;
     p = VRAM + (unsigned)(y0 + vy0) * SCR_W + x0;
     while (h--) {
@@ -381,25 +392,26 @@ static uint8_t structMask[7][9][9];
 static void build_masks(void)
 {
     uint8_t k, x, y;
-    memset(shipMask, 0, sizeof shipMask);
-    for (k = 0; k < 3; k++) {
-        for (y = 0; y < 7; y++)
-            for (x = 0; x < 7; x++)
-                if (shipGlyph[k][y] & (0x40 >> x)) {
-                    shipMask[k][y + 1][x] = shipMask[k][y + 1][x + 2] = 1;
-                    shipMask[k][y][x + 1] = shipMask[k][y + 2][x + 1] = 1;
-                }
-        for (y = 0; y < 7; y++)
-            for (x = 0; x < 7; x++)
-                if (shipGlyph[k][y] & (0x40 >> x)) shipMask[k][y + 1][x + 1] = 2;
-    }
-    for (k = 1; k < 7; k++)
-        for (y = 0; y < 9; y++)
-            for (x = 0; x < 9; x++) {
-                uint8_t v = 0;
-                if (x && y && x < 8 && y < 8) v = (structGlyph[k][y - 1] & (0x40 >> (x - 1))) ? 2 : 1;
-                structMask[k][y][x] = v;
+    for (k = 0; k < 9; k++) {
+        /* ships 0-2, then structures 1-6 */
+        const uint8_t *g = k < 3 ? shipGlyph[k] : structGlyph[k - 2];
+        uint8_t *m = k < 3 ? &shipMask[k][1][1] : &structMask[k - 2][1][1];
+        for (y = 0; y < 7; y++, g++, m += SM)
+            for (x = 0; x < 7; x++) {
+                uint8_t *q = m + x;
+                if (*g & (0x40 >> x)) {
+                    *q = 2;
+                    if (k < 3) {
+                        /* outline around a ship's body (idempotent: no clear needed) */
+                        if (!q[-1]) q[-1] = 1;
+                        if (!q[1]) q[1] = 1;
+                        if (!q[-SM]) q[-SM] = 1;
+                        if (!q[SM]) q[SM] = 1;
+                    }
+                } else if (k >= 3)
+                    *q = 1;
             }
+    }
 }
 
 /* C twins of the assembly (src/asm/draw.s) here and below: used with
@@ -524,8 +536,11 @@ static void ring(int cx, int cy, int r, uint8_t c)
     uint8_t k;
     while (x >= y) {
         for (k = 0; k < 8; k++) {
-            int a = (k & 4) ? y : x, b = (k & 4) ? x : y;
-            int X = cx + ((k & 1) ? -a : a), Y = cy + ((k & 2) ? -b : b);
+            int X = (k & 4) ? y : x, Y = (k & 4) ? x : y;
+            if (k & 1) X = -X;
+            if (k & 2) Y = -Y;
+            X += cx;
+            Y += cy;
             if (c == UNDER)
                 paint_rect(X, Y, X, Y);
             else
@@ -593,6 +608,13 @@ static bool touched_c(int x0, int y0, int x1, int y1)
 void mark(int x0, int y0, int x1, int y1);
 bool touched(int x0, int y0, int x1, int y1);
 #endif
+
+/* repaint the map in a rectangle and mark its cells */
+static void paint_mark(int x0, int y0, int x1, int y1)
+{
+    paint_rect(x0, y0, x1, y1);
+    mark(x0, y0, x1, y1);
+}
 
 #ifdef CF_PERF
 uint8_t g_perfNb, g_perfNm;
@@ -703,59 +725,56 @@ static void overlays(bool all)
     PERF_ADD(5);
 }
 
-/* cursor bounding box on screen (viewport coords) */
+/* cursor bounding box on screen (viewport coords), one axis: c0 is the
+ * cursor tile's corner, r its nuke ring */
+static void cursor_axis(int c0, int r, int *lo, int *hi)
+{
+    int c = c0 + (zoom >> 1);
+    if (zoom >= 4) {
+        *lo = c0 - 1;
+        *hi = c0 + zoom;
+    } else {
+        *lo = c - 6;
+        *hi = c + 6;
+    }
+    if (c - r < *lo) *lo = c - r;
+    if (c + r > *hi) *hi = c + r;
+}
+
 static void cursor_box(int cx, int cy, int r, int *x0, int *y0, int *x1, int *y1)
 {
-    int m = zoom >= 4 ? 1 : 6, c = zoom >> 1;
-    *x0 = cx - m;
-    *y0 = cy - m;
-    *x1 = cx + (zoom >= 4 ? zoom : c + 6);
-    *y1 = cy + (zoom >= 4 ? zoom : c + 6);
-    if (zoom < 4) {
-        *x0 = cx + c - 6;
-        *y0 = cy + c - 6;
-    }
-    if (r) {
-        if (cx + c - r < *x0) *x0 = cx + c - r;
-        if (cy + c - r < *y0) *y0 = cy + c - r;
-        if (cx + c + r > *x1) *x1 = cx + c + r;
-        if (cy + c + r > *y1) *y1 = cy + c + r;
-    }
+    cursor_axis(cx, r, x0, x1);
+    cursor_axis(cy, r, y0, y1);
 }
 
 static void cursor(void)
 {
-    int cx = ((int)curx - camx) << zsh, cy = ((int)cury - camy) << zsh;
+    /* zoomed out: a white cross on a 3-pixel black one, visible on light and
+     * dark ground (x, y, w, h, colour around the tile's centre) */
+    static const int8_t cross[7][5] = {
+        {-6, -1, 13, 3, C_BLACK}, {-1, -6, 3, 13, C_BLACK}, {-5, 0, 4, 1, C_WHITE}, {2, 0, 4, 1, C_WHITE},
+        {0, -5, 1, 4, C_WHITE},   {0, 2, 1, 4, C_WHITE},    {0, 0, 1, 1, C_WHITE}};
+    int cx = ((int)curx - camx) << zsh, cy = ((int)cury - camy) << zsh, mx = cx + (zoom >> 1), my = cy + (zoom >> 1);
     if (zoom >= 4) {
         outline(cx, cy, zoom, C_WHITE);
         outline(cx - 1, cy - 1, zoom + 2, C_BLACK);
     } else {
-        /* white cross on a 3-pixel black one: visible on light and dark ground */
-        int mx = cx + (zoom >> 1), my = cy + (zoom >> 1);
-        fill(mx - 6, my - 1, 13, 3, C_BLACK);
-        fill(mx - 1, my - 6, 3, 13, C_BLACK);
-        fill(mx - 5, my, 4, 1, C_WHITE);
-        fill(mx + 2, my, 4, 1, C_WHITE);
-        fill(mx, my - 5, 1, 4, C_WHITE);
-        fill(mx, my + 2, 1, 4, C_WHITE);
-        px(mx, my, C_WHITE);
+        const int8_t *q;
+        for (q = cross[0]; q < cross[0] + sizeof cross; q += 5) fill(mx + q[0], my + q[1], q[2], q[3], (uint8_t)q[4]);
     }
     curSX = cx;
     curSY = cy;
     curRing = nukeRing * zoom;
-    if (curRing) ring(cx + (zoom >> 1), cy + (zoom >> 1), curRing, C_RED);
+    if (curRing) ring(mx, my, curRing, C_RED);
 }
 
+/* the map back under the cursor (its box: the cross needs no less) */
 static void erase_cursor(void)
 {
+    int x0, y0, x1, y1;
     if (curSX == -100) return;
-    if (zoom >= 4)
-        paint_rect(curSX - 1, curSY - 1, curSX + zoom, curSY + zoom);
-    else {
-        int mx = curSX + (zoom >> 1), my = curSY + (zoom >> 1);
-        paint_rect(mx - 6, my - 1, mx + 6, my + 1);
-        paint_rect(mx - 1, my - 6, mx + 1, my + 6);
-    }
+    cursor_box(curSX, curSY, 0, &x0, &y0, &x1, &y1);
+    paint_rect(x0, y0, x1, y1);
     if (curRing) ring(curSX + (zoom >> 1), curSY + (zoom >> 1), curRing, UNDER);
     curSX = -100;
 }
@@ -776,42 +795,47 @@ void r_reset(void)
 
 void r_request_full(void) { fullReq = true; }
 
+/* camera on one axis: centred when the map fits in the view (t tiles), else
+ * kept inside it */
+static int clamp_axis(int cam, int n, int t)
+{
+    if (n <= t) return -((t - n) >> 1);
+    if (cam > n - t) cam = n - t;
+    return cam < 0 ? 0 : cam;
+}
+
 void r_clamp_cam(void)
 {
-    int tw = SCR_W / zoom, th = vh / zoom;
     set_zoom_info();
-    if ((int)g_W <= tw)
-        camx = -((tw - (int)g_W) / 2);
-    else {
-        if (camx < 0) camx = 0;
-        if (camx > (int)g_W - tw) camx = (int)g_W - tw;
-    }
-    if ((int)g_H <= th)
-        camy = -((th - (int)g_H) / 2);
-    else {
-        if (camy < 0) camy = 0;
-        if (camy > (int)g_H - th) camy = (int)g_H - th;
-    }
+    camx = clamp_axis(camx, (int)g_W, SCR_W >> zsh);
+    camy = clamp_axis(camy, (int)g_H, vh >> zsh);
 }
 
 void r_center(uint16_t x, uint16_t y)
 {
     set_zoom_info();
-    camx = (int)x - SCR_W / zoom / 2;
-    camy = (int)y - vh / zoom / 2;
+    camx = (int)x - (SCR_W / 2 >> zsh);
+    camy = (int)y - (vh >> zsh >> 1);
     r_clamp_cam();
     fullReq = true;
+}
+
+/* camera on one axis keeping cursor coordinate cur inside the view (t tiles) */
+static int follow_axis(int cur, int cam, int t)
+{
+    int m = zoom >= 4 ? 2 : 6, a = t / 3;
+    if (cur < cam + m) cam = cur - a;
+    if (cur >= cam + t - m) cam = cur - t + a;
+    return cam;
 }
 
 /* keep the cursor inside the view; returns true if the camera moved */
 bool r_follow_cursor(void)
 {
-    int tw = SCR_W / zoom, th = vh / zoom, ox = camx, oy = camy;
-    int m = zoom >= 4 ? 2 : 6;
-    if ((int)curx < camx + m) camx = (int)curx - tw / 3;
-    if ((int)curx >= camx + tw - m) camx = (int)curx - tw + tw / 3;
-    if ((int)cury < camy + m) camy = (int)cury - th / 3;
-    if ((int)cury >= camy + th - m) camy = (int)cury - th + th / 3;
+    int ox = camx, oy = camy;
+    set_zoom_info();
+    camx = follow_axis((int)curx, camx, SCR_W >> zsh);
+    camy = follow_axis((int)cury, camy, vh >> zsh);
     r_clamp_cam();
     return ox != camx || oy != camy; /* r_frame slides the picture */
 }
@@ -838,32 +862,29 @@ void r_full(void)
  * Returns false when a full redraw is cheaper. */
 static bool slide_view(void)
 {
-    int px = (camx - drawnCamX) * zoom, py = (camy - drawnCamY) * zoom;
-    int apx = px < 0 ? -px : px, apy = py < 0 ? -py : py, w = SCR_W - apx, y;
-    uint8_t *base = VRAM + (unsigned)vy0 * SCR_W;
-    unsigned dx = px < 0 ? (unsigned)-px : 0, sx = px > 0 ? (unsigned)px : 0;
-    if (apx >= SCR_W * 3 / 4 || apy >= vh * 3 / 4) return false;
+    int px = (camx - drawnCamX) << zsh, py = (camy - drawnCamY) << zsh;
+    int apx = px, apy = py, n, step = SCR_W, off = py * SCR_W + px;
+    uint8_t *d = VRAM + (unsigned)vy0 * SCR_W;
+    if (px < 0) {
+        apx = -px;
+        d += apx;
+    }
     /* new pixel (x, y) = old pixel (x + px, y + py): copy rows away from
      * the side they move to, so no row is overwritten before it is read */
-    if (py >= 0)
-        for (y = 0; y < vh - py; y++)
-            memmove(base + (unsigned)y * SCR_W + dx, base + (unsigned)(y + py) * SCR_W + sx, w);
-    else
-        for (y = vh - 1; y >= -py; y--)
-            memmove(base + (unsigned)y * SCR_W + dx, base + (unsigned)(y + py) * SCR_W + sx, w);
-    if (px > 0) {
-        paint_rect(SCR_W - px, 0, SCR_W - 1, vh - 1);
-        mark(SCR_W - px, 0, SCR_W - 1, vh - 1);
-    } else if (px < 0) {
-        paint_rect(0, 0, -px - 1, vh - 1);
-        mark(0, 0, -px - 1, vh - 1);
+    if (py < 0) {
+        apy = -py;
+        d += (vh - 1) * SCR_W;
+        step = -SCR_W;
     }
-    if (py > 0) {
-        paint_rect(0, vh - py, SCR_W - 1, vh - 1);
-        mark(0, vh - py, SCR_W - 1, vh - 1);
-    } else if (py < 0) {
-        paint_rect(0, 0, SCR_W - 1, -py - 1);
-        mark(0, 0, SCR_W - 1, -py - 1);
+    if (apx >= SCR_W * 3 / 4 || (unsigned)apy >= (vh * 3u) >> 2) return false;
+    for (n = vh - apy; n; n--, d += step) memmove(d, d + off, SCR_W - apx);
+    if (px) {
+        int x0 = px > 0 ? SCR_W - px : 0;
+        paint_mark(x0, 0, x0 + apx - 1, vh - 1);
+    }
+    if (py) {
+        int y0 = py > 0 ? vh - py : 0;
+        paint_mark(0, y0, SCR_W - 1, y0 + apy - 1);
     }
     /* the cursor's pixels moved with the picture */
     if (curSX != -100) {
@@ -907,8 +928,7 @@ void r_frame(void)
                 /* explosion over: repaint its whole area once */
                 int cx, cy, r = drawnLevel[i] * zoom + 1;
                 scr_xy(drawnAt[i], &cx, &cy);
-                paint_rect(cx - r, cy - r, cx + r, cy + r);
-                mark(cx - r, cy - r, cx + r, cy + r);
+                paint_mark(cx - r, cy - r, cx + r, cy + r);
                 drawnType[i] = 0;
             }
             continue;
@@ -920,8 +940,7 @@ void r_frame(void)
             if (on_screen(cx, cy)) {
                 int bx0, by0, bx1, by1;
                 sprite_rect(dt, i == r_sel || i == lastSel, cx, cy, &bx0, &by0, &bx1, &by1);
-                paint_rect(bx0, by0, bx1, by1);
-                mark(bx0, by0, bx1, by1);
+                paint_mark(bx0, by0, bx1, by1);
             }
             if (u->type == U_NONE) drawnType[i] = 0;
         }
@@ -944,8 +963,7 @@ void r_frame(void)
     for (i = 0; i < sqn; i++) {
         int cx, cy;
         scr_xy(sq[i], &cx, &cy);
-        paint_rect(cx - 9, cy - 4, cx + 9, cy + 7);
-        mark(cx - 9, cy - 4, cx + 9, cy + 7);
+        paint_mark(cx - 9, cy - 4, cx + 9, cy + 7);
     }
     sqn = 0;
     for (n = dqn; n; n--) {
@@ -982,7 +1000,6 @@ void r_backdrop(void)
 {
     uint16_t v = gfx_palette[C_VOID];
     zoom = 1;
-    set_zoom_info();
     railOn = false;
     camx = 0;
     camy = 0;
@@ -1046,23 +1063,17 @@ _Static_assert(T_TERR == 0x60, "preview.s");
 /* whole map, scaled to fill the viewport with its aspect kept (setup screen) */
 void r_preview(void)
 {
-    unsigned W = g_W, step = (W * 256 + SCR_W - 1) / SCR_W, t = ((unsigned)g_H * 256 + vh - 1) / vh;
-    int y, w, h;
-    uint8_t *dst, sh, sl, fy = 0;
-    tile_t ty = 0;
+    unsigned W = g_W, H = g_H, step = (W * 256 + SCR_W - 1) / SCR_W, t = (H * 256 + vh - 1) / vh, w, h, pos;
+    uint8_t *dst;
     if (t > step) step = t;
-    sh = (uint8_t)(step >> 8);
-    sl = (uint8_t)step;
-    w = (int)(W * 256 / step);
-    h = (int)((unsigned)g_H * 256 / step);
-    preview_steps(pvDt, (unsigned)w, step);
+    w = W * 256 / step; /* <= SCR_W */
+    h = H * 256 / step; /* <= vh */
+    preview_steps(pvDt, w, step);
     memset(VRAM + (unsigned)vy0 * SCR_W, C_VOID, (unsigned)vh * SCR_W);
-    dst = VRAM + (unsigned)(vy0 + (vh - h) / 2) * SCR_W + (SCR_W - w) / 2;
-    for (y = 0; y < h; y++, dst += SCR_W) {
-        preview_row(dst, g_map + g_rowStart[ty], pvDt, W, step > 256);
-        ty += sh;
-        if ((fy += sl) < sl) ty++;
-    }
+    dst = VRAM + (vy0 + ((vh - h) >> 1)) * SCR_W + ((SCR_W - w) >> 1);
+    /* row y shows map row y * step / 256 (pos: 8.8 fixed point) */
+    for (pos = 0; h; h--, dst += SCR_W, pos += step)
+        preview_row(dst, g_map + g_rowStart[pos >> 8], pvDt, W, step > 256);
 }
 
 #ifdef CF_SELFTEST
