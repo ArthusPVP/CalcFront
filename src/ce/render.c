@@ -998,16 +998,14 @@ void r_frame(void)
  * viewport, borders and all (the margins take the panel colour) */
 void r_backdrop(void)
 {
-    uint16_t v = gfx_palette[C_VOID];
-    zoom = 1;
+    uint8_t *p, *end;
+    zoom = 2;
     railOn = false;
-    camx = 0;
-    camy = 0;
-    r_clamp_cam();
-    if ((int)g_H > vh) camy = ((int)g_H - vh) / 2;
-    gfx_palette[C_VOID] = gfx_palette[C_PANEL];
+    r_center(g_W / 2, g_H / 2);
     paint_rect(0, 0, SCR_W - 1, vh - 1);
-    gfx_palette[C_VOID] = v;
+    /* the title's picture: sea all the way across, no dark sides or edges */
+    for (p = VRAM + (unsigned)vy0 * SCR_W, end = p + (unsigned)vh * SCR_W; p < end; p++)
+        if (*p == C_VOID) *p = C_OCEAN;
 }
 
 /* a unit's sprite at screen position (x, y), in the human's colours (help) */

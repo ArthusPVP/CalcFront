@@ -496,28 +496,36 @@ _scan_player:
 .Ls_h1:
 	ld	(ix - 12), hl
 	push	bc
-	inc	hl
-	call	.Ls_nb
+	inc	hl			; each neighbour: p's (or water) is the
+	ld	a, (hl)			; common case, tested inline
+	and	a, d
+	cp	a, e
+	call	nz, .Ls_nb
 	dec	hl
 	dec	hl
-	call	.Ls_nb
+	ld	a, (hl)
+	and	a, d
+	cp	a, e
+	call	nz, .Ls_nb
 	inc	hl
 	ld	bc, (ix - 15)
 	add	hl, bc
-	call	.Ls_nb
+	ld	a, (hl)
+	and	a, d
+	cp	a, e
+	call	nz, .Ls_nb
 	or	a, a
 	sbc	hl, bc
 	sbc	hl, bc
-	call	.Ls_nb
+	ld	a, (hl)
+	and	a, d
+	cp	a, e
+	call	nz, .Ls_nb
 	add	hl, bc
 	pop	bc
 	jp	.Ls_next
 
-.Ls_nb:					; neighbour at HL (kept, and BC, DE)
-	ld	a, (hl)
-	and	a, d
-	cp	a, e
-	ret	z			; p's (or water)
+.Ls_nb:					; neighbour at HL, not p's (keeps HL, BC, DE)
 	ld	a, (hl)
 	tst	a, 96
 	ret	z			; water
@@ -576,6 +584,93 @@ _scan_player:
 	ret
 .Ls_end_fn:
 	.size	_scan_player, .Ls_end_fn-_scan_player
+
+; ---------------------------------------------------------- coast_find ---
+; const uint8_t *coast_find(const uint8_t *q, uint16_t n, uint8_t p, uint8_t comp)
+;   The first of the n tiles from q that is p's land beside water body comp
+;   (a neighbour with (b & 0x67) == comp), or 0. Same result as coast_find_c.
+;   IY = arguments; in the scan: HL tile, B and C count, D 31, E p.
+	.section	.text._coast_find,"ax",@progbits
+	.globl	_coast_find
+	.type	_coast_find,@function
+_coast_find:
+	ld	iy, 0
+	add	iy, sp
+	ld	hl, (iy + 3)
+	ld	c, (iy + 6)		; n: B low byte, C high (djnz pairs)
+	ld	b, (iy + 7)
+	ld	a, c
+	or	a, b
+	jr	z, .Lf_none
+	ld	a, c
+	ld	c, b
+	ld	b, a
+	or	a, a
+	jr	z, .Lf_n1
+	inc	c
+.Lf_n1:
+	ld	d, 31
+	ld	e, (iy + 9)
+.Lf_tile:
+	ld	a, (hl)
+	and	a, d
+	cp	a, e
+	jr	z, .Lf_hit
+.Lf_next:
+	inc	hl
+	djnz	.Lf_tile
+	dec	c
+	jr	nz, .Lf_tile
+.Lf_none:
+	or	a, a
+	sbc	hl, hl
+	ret
+.Lf_hit:				; p's owner bits: land beside comp?
+	ld	a, (hl)
+	tst	a, 96
+	jr	z, .Lf_next
+	push	bc
+	push	hl
+	ld	bc, 0
+	ld	a, (_g_W)
+	ld	c, a
+	ld	a, (_g_W + 1)
+	ld	b, a
+	ld	e, (iy + 12)
+	inc	hl
+	ld	a, (hl)
+	and	a, 067h
+	cp	a, e
+	jr	z, .Lf_yes
+	dec	hl
+	dec	hl
+	ld	a, (hl)
+	and	a, 067h
+	cp	a, e
+	jr	z, .Lf_yes
+	inc	hl
+	add	hl, bc
+	ld	a, (hl)
+	and	a, 067h
+	cp	a, e
+	jr	z, .Lf_yes
+	or	a, a
+	sbc	hl, bc
+	sbc	hl, bc
+	ld	a, (hl)
+	and	a, 067h
+	cp	a, e
+	jr	z, .Lf_yes
+	pop	hl
+	pop	bc
+	ld	e, (iy + 9)
+	jr	.Lf_next
+.Lf_yes:
+	pop	hl
+	pop	bc
+	ret
+.Lf_end_fn:
+	.size	_coast_find, .Lf_end_fn-_coast_find
 
 	.extern	_g_map
 	.extern	_g_W

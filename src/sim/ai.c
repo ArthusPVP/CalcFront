@@ -245,6 +245,10 @@ static void nation_build(uint8_t p)
     if (ports < 1 + pl->tiles / 300 && ports < 4 && structs < maxStructs) {
         if (try_build(p, U_PORT)) return;
     }
+    /* a silo once settled: cities would otherwise take all the gold */
+    if (diff >= DIFF_MEDIUM && cities + ports >= 2 && !count_units(p, U_SILO) && pl->gold > 1000000) {
+        if (try_build(p, U_SILO)) return;
+    }
     if (cities < 1 + pl->tiles / 150 && structs < maxStructs) {
         if (try_build(p, U_CITY)) return;
     }
@@ -255,9 +259,6 @@ static void nation_build(uint8_t p)
     if (diff >= DIFF_MEDIUM && pl->aiEnemy && count_units(p, U_POST) < 2 &&
         PL(pl->aiEnemy)->troops > pl->troops && structs < maxStructs) {
         if (try_build(p, U_POST)) return;
-    }
-    if (diff >= DIFF_MEDIUM && !count_units(p, U_SILO) && pl->gold > 1400000) {
-        if (try_build(p, U_SILO)) return;
     }
     if (diff >= DIFF_HARD && !count_units(p, U_SAM) && pl->gold > 2500000) {
         if (try_build(p, U_SAM)) return;
@@ -294,20 +295,40 @@ static uint8_t strongest_enemy(uint8_t p)
     return best;
 }
 
-static void nation_nuke(uint8_t p)
+/* can p have `cost` gold (+ a margin) within `min` minutes? Income, fitted on
+ * the PC harness: about (2.5 + port and factory levels) x the base income */
+static bool in_reach(uint8_t p, uint8_t type, uint8_t min)
 {
+    uint32_t inc = gold_mul(30000) * (5 + 2 * (levels_of(p, U_PORT) + levels_of(p, U_FACTORY))); /* a minute */
+    return PL(p)->gold + inc * min >= unit_cost(p, type) + 200000;
+}
+
+/* the nuke a nation saves up for, and at whom (OpenFront: a MIRV stops a
+ * player close to winning, hydrogen bombs for big enemies, else atom bombs;
+ * only what its income pays for soon) */
+static uint8_t nuke_goal(uint8_t p, uint8_t *victim)
+{
+    static const uint16_t denial[4] = {1000, 600, 500, 350}; /* leader's land in 0.1% */
     player_t *pl = PL(p);
-    uint8_t victim = pl->aiEnemy, type = U_ATOM, i;
+    uint8_t v = strongest_enemy(p), rin, rout;
+    *victim = v;
+    if (v && land_pct10(v) >= denial[g_cfg.difficulty] && in_reach(p, U_MIRV, 60)) return U_MIRV;
+    if (!v || land_pct10(v) < 250) v = 0; /* only nuke a bystander running away with the game */
+    if (pl->aiEnemy && PL(pl->aiEnemy)->alive && !ALLIED(p, pl->aiEnemy)) v = pl->aiEnemy;
+    *victim = v;
+    if (!v || PL(v)->tiles < 30) return 0;
+    nuke_radius(U_HYDRO, &rin, &rout);
+    /* a third of the blast on its land */
+    return PL(v)->tiles >= (uint16_t)rout * rout && in_reach(p, U_HYDRO, 20) ? U_HYDRO : U_ATOM;
+}
+
+/* fires the goal once affordable; true while saving up for a bigger bomb */
+static bool nation_nuke(uint8_t p, uint8_t type, uint8_t victim)
+{
+    uint8_t i;
     tile_t target = NO_TILE;
-    if (pl->gold < 750000 + 200000 || find_silo(p) < 0) return;
-    if (!victim || !PL(victim)->alive || ALLIED(p, victim)) {
-        victim = strongest_enemy(p);
-        /* only nuke a bystander if it is running away with the game */
-        if (!victim || land_pct10(victim) < 250) return;
-    }
-    if (PL(victim)->tiles < 30) return;
-    if (pl->gold > 5500000 && PL(victim)->tiles > 400) type = U_HYDRO;
-    if (pl->gold > unit_cost(p, U_MIRV) + 1000000 && land_pct10(victim) > 400) type = U_MIRV;
+    if (!type) return false;
+    if (PL(p)->gold < unit_cost(p, type) + 200000 || find_silo(p) < 0) return type > U_ATOM;
     for (i = 0; i < g_unHi; i++) {
         unit_t *u = &g_un[i];
         if (IS_STRUCT(u->type) && u->owner == victim && (rnd() & 1)) {
@@ -317,6 +338,7 @@ static void nation_nuke(uint8_t p)
     }
     if (target == NO_TILE) target = rand_tile_of(victim, 30);
     if (target != NO_TILE) launch_nuke(p, type, target);
+    return false;
 }
 
 /* land tile on a sea in `seas` (bit c = water body c) */
@@ -413,9 +435,13 @@ static void nation_think(player_t *pl, uint8_t p)
         }
     }
 
-    PROF(8, nation_build(p));
-    if ((pl->aiTurn & 3) == 0) PROF(10, nation_navy(p));
-    if (diff >= DIFF_MEDIUM) PROF(10, nation_nuke(p));
+    {
+        uint8_t goal = 0, victim = 0;
+        if (diff >= DIFF_MEDIUM && count_units(p, U_SILO)) goal = nuke_goal(p, &victim);
+        /* no building while saving up for a hydrogen bomb or a MIRV */
+        if (!nation_nuke(p, goal, victim)) PROF(8, nation_build(p));
+        if ((pl->aiTurn & 3) == 0) PROF(10, nation_navy(p));
+    }
 
     pct = pl->troops / ((pl->maxTroops / 100) + 1);
 

@@ -180,5 +180,69 @@ _fx_pow:
 .Lfunc_end_pow:
 	.size	_fx_pow, .Lfunc_end_pow-_fx_pow
 
+; void fx_tables(void)
+;   fx_exptab and fx_logtab from the 2-bit steps of fx_steps, as fx_tables_c:
+;   first the exp2 table (DE value, C step), then the log2 table (C value).
+;   B holds the steps byte being used up, IXL counts the 256 entries.
+	.section	.text._fx_tables,"ax",@progbits
+	.globl	_fx_tables
+	.type	_fx_tables,@function
+_fx_tables:
+	push	ix
+	ld	ix, 0
+	ld	iy, _fx_steps
+	ld	hl, _fx_exptab
+	ld	de, 32768		; value
+	ld	c, 88			; step
+.Ltab_exp:
+	ld	a, ixl
+	and	a, 3
+	jr	nz, .Ltab_e1
+	ld	b, (iy)			; 4 more steps
+	inc	iy
+.Ltab_e1:
+	ld	(hl), e
+	inc	hl
+	ld	(hl), d
+	inc	hl
+	ld	a, b
+	and	a, 3
+	dec	a
+	add	a, c			; the step changes by -1..2
+	ld	c, a
+	srl	b
+	srl	b
+	add	a, e			; value += step
+	ld	e, a
+	jr	nc, .Ltab_e2
+	inc	d
+.Ltab_e2:
+	inc	ixl
+	jr	nz, .Ltab_exp
+	ld	hl, _fx_logtab		; IY = fx_steps + 64 now
+	ld	c, 0			; value
+.Ltab_log:
+	ld	a, ixl
+	and	a, 3
+	jr	nz, .Ltab_l1
+	ld	b, (iy)
+	inc	iy
+.Ltab_l1:
+	ld	(hl), c
+	inc	hl
+	ld	a, b
+	and	a, 3
+	add	a, c
+	ld	c, a
+	srl	b
+	srl	b
+	inc	ixl
+	jr	nz, .Ltab_log
+	pop	ix
+	ret
+.Lfunc_end_tables:
+	.size	_fx_tables, .Lfunc_end_tables-_fx_tables
+
 	.extern	_fx_logtab
 	.extern	_fx_exptab
+	.extern	_fx_steps

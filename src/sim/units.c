@@ -76,7 +76,7 @@ void del_unit(unit_t *u)
     if (IS_STRUCT(u->type)) {
         st_set(u->pos, false);
         if (u->type == U_CITY && BUILT(u)) PL(u->owner)->cityLv -= u->level;
-        if (IS_STATIONABLE(u->type)) rail_mark_dirty();
+        if (IS_STATIONABLE(u->type)) rail_gone(u);
         ui_dirty_unit(u->pos);
     }
     if (u->type == U_BOAT && PL(u->owner)->boats) PL(u->owner)->boats--;
@@ -489,7 +489,7 @@ static unit_t *sam_cover(tile_t pos, uint8_t by, uint8_t victim)
 }
 
 /* A MIRV that has landed keeps falling as warheads over the victim's land,
- * one per tick (level = warheads left, dist = random tries left): 28 big
+ * one per tick (level = warheads left, dist = random misses left): 250 big
  * blasts at once would stall the game for seconds. */
 static void mirv_warhead(unit_t *u)
 {
@@ -499,11 +499,13 @@ static void mirv_warhead(unit_t *u)
     while (u->level && u->dist) {
         tile_t t;
         unit_t *s;
-        u->dist--;
         if (!victim || !v->alive) break;
         t = rnd_tile(v->minx, (uint16_t)(v->maxx - v->minx + 1), v->miny,
                      (uint16_t)(v->maxy - v->miny + 1));
-        if (!IS_LAND(g_map[t]) || OWNER_OF(t) != victim) continue;
+        if (!IS_LAND(g_map[t]) || OWNER_OF(t) != victim) {
+            u->dist--;
+            continue;
+        }
         u->level--;
         u->pos = t;
         s = sam_cover(t, u->owner, victim);
@@ -515,6 +517,16 @@ static void mirv_warhead(unit_t *u)
         return;
     }
     u->type = U_NONE; /* no warheads or no target left */
+}
+
+/* warheads double for every 15% of the map the victim holds: 20 on a small
+ * nation, 40 at 15%, 80 at 30%, 160 at 45%, 250 from 53% */
+static uint8_t mirv_warheads(uint8_t victim)
+{
+    uint16_t m = victim ? land_pct10(victim) : 0, n = 20;
+    while (m >= 150 && n < 250) n <<= 1, m -= 150;
+    n += (uint16_t)((uint32_t)n * m / 150);
+    return n > 250 ? 250 : (uint8_t)n;
 }
 
 static void nuke_tick(unit_t *u)
@@ -531,8 +543,8 @@ static void nuke_tick(unit_t *u)
         nuke_radius(type, &rin, &rout);
         if (type == U_MIRV) {
             u->pos = c;
-            u->level = 28;
-            u->dist = 200;
+            u->level = mirv_warheads(u->aux);
+            u->dist = 255;
         } else
             u->type = U_NONE;
         blast(c, rin, rout, by);

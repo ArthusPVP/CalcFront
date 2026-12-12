@@ -54,10 +54,14 @@ alliances (and break them), and launch nukes, against up to 30 computer players.
   - **warships** with health, shells, repairs at port, veterancy, that sink boats,
     fight other warships and capture trade ships, and can be sent anywhere at sea;
   - **missile silos**, **SAM launchers**, **atom bombs**, **hydrogen bombs** and **MIRVs**
-    (here 10 times stronger than in OpenFront: each of the 28 warheads destroys
-    10 times the area, one warhead per tick);
+    (each warhead destroys 10 times OpenFront's area, one per tick; the bigger
+    the target, the more warheads: 20 on a small nation, doubling for every 15%
+    of the map it holds, up to 250);
   - **alliances** (5 minutes), alliance requests, betrayal, targets, embargoes;
-  - land you fully surround (no coast, not an ally's) becomes yours;
+  - land you fully surround (no coast, no fallout, not an ally's) becomes yours;
+  - **team matches** (2 teams or more, teammates allied for good) and **Purgatory**:
+    you alone against every bot, your troops growing and gold coming in faster
+    (4/5 of the number of nations: x16 against 20); your troop cap still comes from your land;
   - win by owning 80% of the land, then play on if you like; once defeated,
     watch the rest of the game.
 - **Save and resume**: save from the pause menu, continue from the title screen.

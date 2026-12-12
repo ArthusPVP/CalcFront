@@ -653,8 +653,8 @@ __attribute__((used)) void atk_free_tables(void)
  * Only a conquest that splits the open land (anything but the conqueror's)
  * among t's 8 neighbours can close one in. The parts are then flooded side
  * by side in a 64x64 window around t: a part that runs out of tiles is an
- * enclave; one that reaches water, an ally, another part or the window edge
- * is not. The flood stops once only one part is left and none got out. */
+ * enclave; one that reaches water, fallout, an ally, another part or the
+ * window edge is not. The flood stops once only one part is left and none got out. */
 #define EW 64 /* window side */
 
 /* the ring around t: N NE E SE S SW W NW (the even ones are t's 4
@@ -709,7 +709,7 @@ static void enclave_fill(tile_t t, uint8_t p, uint8_t m)
         if (!part[run[i]]) part[run[i]] = ++np, left++;
         k = part[run[i]];
         if (state[k]) continue;
-        if (!IS_LAND(g_map[n])) { /* coast */
+        if (!IS_LAND(g_map[n]) || (g_map[n] & T_FALL)) { /* coast, fallout */
             state[k] = 1, left--, got = 1;
             continue;
         }
@@ -728,8 +728,8 @@ static void enclave_fill(tile_t t, uint8_t p, uint8_t m)
             uint8_t b = g_map[n], o = b & T_OWNER, nk;
             uint16_t nw = (uint16_t)(w + encWofs[i]);
             if (IS_LAND(b) && o == p) continue;
-            /* water, an ally, the window's outer cells */
-            if (!IS_LAND(b) || (o && MASKBIT(allies, o)) || (uint8_t)((nw + 1) & (EW - 1)) < 2 ||
+            /* water, fallout (never annexed), an ally, the window's outer cells */
+            if (!IS_LAND(b) || (b & T_FALL) || (o && MASKBIT(allies, o)) || (uint8_t)((nw + 1) & (EW - 1)) < 2 ||
                 (uint16_t)(nw - EW) >= EW * (EW - 2))
                 break;
             nk = mark[nw];

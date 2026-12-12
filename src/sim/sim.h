@@ -207,8 +207,6 @@ extern uint8_t g_winner; /* 0 while running */
 extern uint8_t g_mirvs;
 extern uint8_t g_purgK;  /* purgatory: nations at the start (your growth multiplier), else 0 */
 
-extern const uint32_t g_bits[32];
-#define BIT(p) (g_bits[p])
 /* bit b of a 32-bit player mask, read as one byte: a variable 32-bit shift
  * is a slow library loop on the eZ80 */
 #define MASKBIT(m, b) ((((const uint8_t *)&(m))[g_bitLo[(uint8_t)(b)]] & g_bitMask[(uint8_t)(b)]) != 0)
@@ -269,7 +267,7 @@ enum {
  *  nukes:   src = launch, dst = target, timer = flight, timer2 = flight time, aux = victim;
  *           a MIRV that has landed: level = warheads left, dist = random tries left
  *  train:   src = segment start, tgt = next station, dst = final station,
- *           timer2 = step on segment, aux = segment length, dist = stops                   */
+ *           timer2 = step on segment, aux = segment length, aux2 = its shape, dist = stops */
 typedef union {
     struct {
         uint8_t type;
@@ -355,6 +353,10 @@ extern clock_t g_prof[16], g_boot[6];
 uint16_t fx_log2(uint32_t x);            /* Q8 log2 */
 uint32_t fx_exp2(int16_t l);             /* 2^(l/256) */
 uint32_t fx_pow(uint32_t x, uint8_t p8); /* x^(p8/256) */
+void fx_tables(void);                    /* the tables they use, at startup */
+void fx_tables_c(void);
+extern uint8_t fx_logtab[256];
+extern uint16_t fx_exptab[256];
 uint16_t fx_log2_c(uint32_t x);          /* the C versions (see fx.c) */
 uint32_t fx_exp2_c(int16_t l);
 uint32_t fx_pow_c(uint32_t x, uint8_t p8);
@@ -488,6 +490,7 @@ extern uint8_t g_nTrade, g_nTrain;
 
 /* rail.c */
 void rail_mark_dirty(void);
+void rail_gone(unit_t *u); /* a station unit is deleted */
 void rail_tick(void);
 void train_tick(unit_t *u);
 void factory_tick(uint8_t i);

@@ -11,6 +11,7 @@
 #define scan_player_c scan_player
 #define search_loop_c search_loop
 #define bfs_loop_c bfs_loop
+#define coast_find_c coast_find
 #endif
 #if defined(MAP_C_ONLY) || defined(CF_SELFTEST)
 #define MAP_TWINS
@@ -18,7 +19,9 @@
 #ifdef CF_SELFTEST
 void conquer_c(tile_t t, uint8_t p);
 void scan_player_c(uint8_t p);
+const uint8_t *coast_find_c(const uint8_t *q, uint16_t n, uint8_t p, uint8_t comp);
 #endif
+const uint8_t *coast_find(const uint8_t *q, uint16_t n, uint8_t p, uint8_t comp);
 
 uint16_t g_W, g_H;
 uint16_t g_rowStart[MAP_MAX_H + 1];
@@ -40,15 +43,9 @@ void sim_tables(void)
         g_bitMask[i] = (uint8_t)(1 << (i & 7));
     }
     enclave_tables();
+    fx_tables();
 }
 map_nation_t g_nat[MAX_MAP_NATIONS];
-
-const uint32_t g_bits[32] = {
-    0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80,
-    0x100, 0x200, 0x400, 0x800, 0x1000, 0x2000, 0x4000, 0x8000,
-    0x10000, 0x20000, 0x40000, 0x80000, 0x100000, 0x200000, 0x400000, 0x800000,
-    0x1000000, 0x2000000, 0x4000000, 0x8000000, 0x10000000, 0x20000000, 0x40000000,
-    0x80000000};
 
 /* file header, see tools/mapconv.py */
 #define H_NAME 4
@@ -349,14 +346,20 @@ tile_t random_water_near(tile_t c, uint8_t r, uint8_t comp)
     return NO_TILE;
 }
 
-/* the tile at q is beside water body comp (a call: most tiles fail the
- * owner test before it) */
-static bool on_sea(const uint8_t *q, uint8_t comp)
+#ifdef MAP_TWINS
+/* the first of the n tiles from q that is p's land beside water body comp,
+ * or 0 (src/asm/mapconq.s: a C loop spends 0.2 s on a big nation's rows) */
+const uint8_t *coast_find_c(const uint8_t *q, uint16_t n, uint8_t p, uint8_t comp)
 {
     int W = (int)g_W;
-    return (q[1] & (T_TERR | T_COMP)) == comp || (q[-1] & (T_TERR | T_COMP)) == comp ||
-           (q[W] & (T_TERR | T_COMP)) == comp || (q[-W] & (T_TERR | T_COMP)) == comp;
+    for (; n; n--, q++)
+        if ((*q & T_OWNER) == p && IS_LAND(*q) &&
+            ((q[1] & (T_TERR | T_COMP)) == comp || (q[-1] & (T_TERR | T_COMP)) == comp ||
+             (q[W] & (T_TERR | T_COMP)) == comp || (q[-W] & (T_TERR | T_COMP)) == comp))
+            return q;
+    return 0;
 }
+#endif
 
 /* own land tile next to water body `comp`, closest to `to` (Manhattan), the
  * first in map order on a tie. Rows outward from to's, each cut to the
@@ -372,21 +375,19 @@ tile_t nearest_own_shore(uint8_t p, tile_t to, uint8_t comp)
     for (k = 0; k <= (int)bd && (toy - k >= (int)pl->miny || toy + k <= (int)pl->maxy); k++)
         for (s = -1; s <= 1; s += 2) {
             int y = toy + s * k, x, x0, x1, h = (int)bd - k;
-            const uint8_t *row;
+            const uint8_t *row, *q, *qe;
             if ((s > 0 && !k) || y < (int)pl->miny || y > (int)pl->maxy) continue;
             x0 = tox - h > (int)pl->minx ? tox - h : (int)pl->minx;
             x1 = tox + h < (int)pl->maxx ? tox + h : (int)pl->maxx;
             row = g_map + g_rowStart[y];
-            for (x = x0; x <= x1; x++) {
-                const uint8_t *q = row + x;
-                uint8_t b = *q;
-                if (IS_LAND(b) && (b & T_OWNER) == p && on_sea(q, comp)) {
-                    uint16_t d = (uint16_t)((x > tox ? x - tox : tox - x) + k);
-                    tile_t t = (tile_t)(q - g_map);
-                    if (d < bd || (d == bd && t < best)) {
-                        bd = d;
-                        best = t;
-                    }
+            for (q = row + x0, qe = row + x1; q <= qe && (q = coast_find(q, (uint16_t)(qe - q + 1), p, comp)); q++) {
+                uint16_t d;
+                tile_t t = (tile_t)(q - g_map);
+                x = (int)(q - row);
+                d = (uint16_t)((x > tox ? x - tox : tox - x) + k);
+                if (d < bd || (d == bd && t < best)) {
+                    bd = d;
+                    best = t;
                 }
             }
         }
@@ -1188,9 +1189,9 @@ tile_t own_shore_by_sea(uint8_t p, tile_t from, tile_t *water)
 {
     static const int8_t ddx[4] = {1, -1, 0, 0}, ddy[4] = {0, 0, 1, -1};
     const player_t *pl = PL(p);
-    uint8_t comp = g_map[from] & T_COMP, bestD = 255;
+    uint8_t comp = g_map[from] & T_COMP, bestD = 255, d0, gcx, gcy;
     uint16_t x, y, fy, fx, bestM = 0xFFFF;
-    int x0, x1, y0, y1;
+    int x0, x1;
     tile_t best = NO_TILE, near;
     if (IS_LAND(g_map[from]) || !comp || !pl->tiles) return NO_TILE;
     near = nearest_own_shore(p, from, comp);
@@ -1203,59 +1204,48 @@ tile_t own_shore_by_sea(uint8_t p, tile_t from, tile_t *water)
     {
         /* where that search stopped: 3 layers past the start's */
         uint16_t sy = ty(*water);
-        uint8_t d = sea_cells((uint16_t)(*water - g_rowStart[sy]), sy);
+        uint8_t d = d0 = sea_cells((uint16_t)(*water - g_rowStart[sy]), sy);
         bfsGoal = from;
         bfsStop = d == 255 ? 255 : d > 250 ? 253 : (uint8_t)(d + 3);
     }
     fy = ty(from);
     fx = (uint16_t)(from - g_rowStart[fy]);
-    x0 = pl->minx;
-    x1 = pl->maxx;
-    y0 = pl->miny;
-    y1 = pl->maxy;
-    if ((uint24_t)(x1 - x0 + 1) * (uint24_t)(y1 - y0 + 1) >= 4096) {
-        /* a big box: only a coast beside a numbered cell can win (bestD <
-         * 255), so cut it to the numbered cells' box, one tile wider */
-        uint8_t cx, cy, cx0 = 255, cx1 = 0, cy0 = 255, cy1 = 0;
-        uint16_t c = 0;
-        for (cy = 0; cy < cH; cy++)
-            for (cx = 0; cx < cW; cx++, c++) {
-                uint8_t k = cSplit[c];
-                const uint8_t *sd = splitDist[k ? k - 1 : 0];
-                if (k ? (sd[0] & sd[1] & sd[2] & sd[3]) == 255 : cDist[c] == 255) continue;
-                if (cx < cx0) cx0 = cx;
-                if (cx > cx1) cx1 = cx;
-                if (cy < cy0) cy0 = cy;
-                cy1 = cy;
-            }
-        if (cx0 == 255) cx1 = cy1 = 0; /* none (cannot happen: the goal is) */
-        if ((int)cx0 * CS - 1 > x0) x0 = (int)cx0 * CS - 1;
-        if ((int)cx1 * CS + CS < x1) x1 = (int)cx1 * CS + CS;
-        if ((int)cy0 * CS - 1 > y0) y0 = (int)cy0 * CS - 1;
-        if ((int)cy1 * CS + CS < y1) y1 = (int)cy1 * CS + CS;
-    }
-    for (y = (uint16_t)y0; (int)y <= y1; y++) {
-        const uint8_t *row = g_map + g_rowStart[y];
-        for (x = (uint16_t)x0; (int)x <= x1; x++) {
-            const uint8_t *q = row + x;
-            /* (our coast on that sea: the test inline first, most tiles fail it) */
-            if (IS_LAND(*q) && (*q & T_OWNER) == p && on_sea(q, comp)) {
-                uint8_t i;
-                for (i = 0; i < 4; i++) {
-                    uint16_t wx, wy, m;
-                    uint8_t d;
-                    if ((q[g_dirofs[i]] & (T_TERR | T_COMP)) != comp) continue;
-                    wx = (uint16_t)(x + ddx[i]);
-                    wy = (uint16_t)(y + ddy[i]);
-                    d = sea_cells(wx, wy);
-                    if (d > bestD) continue;
-                    m = (uint16_t)((wx > fx ? wx - fx : fx - wx) + (wy > fy ? wy - fy : fy - wy));
-                    if (d == bestD && m >= bestM) continue;
-                    bestD = d;
-                    bestM = m;
-                    best = (tile_t)(q - g_map);
-                    *water = (tile_t)(best + g_dirofs[i]);
-                }
+    gcx = div8(fx);
+    gcy = div8(fy);
+    /* the winner's sea is at most d0 cells away (near's), and a step of the
+     * numbering goes to a side cell: only rows and columns of cells within
+     * d0 of the goal's cell (a sea tile is one row or column off its coast) */
+    for (y = pl->miny; y <= pl->maxy; y++) {
+        const uint8_t *row, *q, *qe;
+        uint8_t cy = div8(y), r = cy > gcy ? cy - gcy - !(y & 7) : gcy - cy - ((y & 7) == 7);
+        if (cy == gcy) r = 0;
+        if (r > d0) continue;
+        r = d0 - r;
+        x0 = gcx > r ? (gcx - r) * CS - 1 : 0;
+        x1 = (gcx + r) * CS + CS;
+        if (x0 < (int)pl->minx) x0 = pl->minx;
+        if (x1 > (int)pl->maxx) x1 = pl->maxx;
+        /* our coast on that sea (src/asm/mapconq.s: in C, a big nation's
+         * box took up to 0.3 s) */
+        row = g_map + g_rowStart[y];
+        qe = row + x1;
+        for (q = row + x0; q <= qe && (q = coast_find(q, (uint16_t)(qe - q + 1), p, comp)); q++) {
+            uint8_t i;
+            x = (uint16_t)(q - row);
+            for (i = 0; i < 4; i++) {
+                uint16_t wx, wy, m;
+                uint8_t d;
+                if ((q[g_dirofs[i]] & (T_TERR | T_COMP)) != comp) continue;
+                wx = (uint16_t)(x + ddx[i]);
+                wy = (uint16_t)(y + ddy[i]);
+                d = sea_cells(wx, wy);
+                if (d > bestD) continue;
+                m = (uint16_t)((wx > fx ? wx - fx : fx - wx) + (wy > fy ? wy - fy : fy - wy));
+                if (d == bestD && m >= bestM) continue;
+                bestD = d;
+                bestM = m;
+                best = (tile_t)(q - g_map);
+                *water = (tile_t)(best + g_dirofs[i]);
             }
         }
     }
@@ -1480,6 +1470,14 @@ uint16_t map_selftest(void)
         scan_player(p);
         if (memcmp(&a, PL(p), sizeof a)) bad++;
         memcpy(PL(p), pl0 + p * sizeof(player_t), sizeof(player_t));
+    }
+    /* coast finds along random rows, for random players and seas */
+    for (k = 0; k < 2000; k++) {
+        uint16_t y = (uint16_t)(1 + rnd_n(g_H - 2)), x = (uint16_t)(1 + rnd_n(g_W - 2));
+        uint16_t n = k & 1 ? (uint16_t)(1 + rnd_n(g_W - 1 - x)) : (uint16_t)rnd_n(9);
+        const uint8_t *q = g_map + g_rowStart[y] + x;
+        p = (uint8_t)(k < 1000 ? 1 + rnd_n(g_nplayers) : q[rnd_n(n + 1)] & T_OWNER);
+        if (coast_find(q, n, p, (uint8_t)(k & 7)) != coast_find_c(q, n, p, (uint8_t)(k & 7))) bad++;
     }
     /* coarse guides and route searches between random sea tiles */
     if (cOn)

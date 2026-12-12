@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Make the tutorial map CFTUTOR (maps/calc/CFTUTOR.8xv, maps/pc/tutorial.cfm,
 maps/preview/tutorial.png): four islands drawn by hand, and the tutorial's
-prompts.
+prompts and the help screen's texts.
 
 Same CFM2 layout as tools/mapconv.py. Nation entry 0 is where the player
 starts, the others are the bots. The prompts (one per step, NUL-terminated,
-\n = new line) sit between the nation table and the tiles: the game's map
-loader skips them, the tutorial reads them in place."""
+\n = new line), then the help texts, sit between the nation table and the
+tiles: the game's map loader skips them, the game reads them in place."""
 import os
 import struct
 import subprocess
@@ -38,6 +38,39 @@ PROMPTS = [
     "You won the tutorial! Continue plays on\nhere; Menu goes back to the title.\nNew game has the real maps. Have fun!",
 ]
 
+# the help screen's texts (src/main.c help_screen(), which has each row's
+# sprite and colour): the 4 page titles, then each row's lead and text
+HELP_TITLES = ["Controls", "Grow and win", "Buildings", "Ships, nukes, diplomacy"]
+HELP_ROWS = [
+    ("<|>|^|v", "Move the cursor (hold: faster)"),
+    ("8|4|6|2", "Scroll the map"),
+    ("+|-", "Zoom in and out"),
+    ("enter", "Attack under the cursor"),
+    ("clear", "Back. On the map: the pause\nmenu (resume, help, save, quit)"),
+    ("y=|window|zoom|trace|graph", "\nThe actions on the bottom bar,\nwhich change with each menu"),
+
+    ("Start", "Pick free land away from the\nothers and press Start"),
+    ("Attack", "Free land first, then weak\nneighbours. More > Atk -/+"),
+    ("Boat", "Attacks land across the sea"),
+    ("Troops", "Grow fastest near half of your\nmaximum; cities raise it"),
+    ("Gold", "Comes in every second, from\ntrade ships and from trains"),
+    ("Win", "Own 80% of the land"),
+
+    ("City", "Raises your troop maximum"),
+    ("Port", "Sends trade ships: gold"),
+    ("Factory", "Rails to cities and ports;\ntrains earn gold at stops"),
+    ("Defense post", "Nearby land is costly\nto take"),
+    ("Missile silo", "Launches nukes"),
+    ("SAM launcher", "Shoots nukes down"),
+
+    ("Boat", "Carries an attack overseas"),
+    ("Trade ship", "Gold for both ports"),
+    ("Warship", "Sinks boats, steals trade.\nOn it, Ship sends it away"),
+    ("Nukes", "Atom, Hydrogen, MIRV:\nfire from a missile silo"),
+    ("Diplomacy", "More > Diplo: ally, betray,\ntarget, embargo"),
+    ("Info", "More > Info: your nation\nand the leaderboard"),
+]
+
 
 def make_tiles():
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float64)
@@ -60,7 +93,7 @@ def make_tiles():
 
 
 def pack(comp_flag, blob, nland):
-    texts = b"".join(p.encode() + b"\0" for p in PROMPTS)
+    texts = b"".join(p.encode() + b"\0" for p in PROMPTS + HELP_TITLES + [t for r in HELP_ROWS for t in r])
     hdr = 4 + 16 + 2 + 10 + 1 + len(NATIONS) * 18
     out = b"CFM2" + b"Tutorial".ljust(16, b"\0") + bytes([comp_flag, 1])
     out += struct.pack("<HHHHH", W, H, nland, SCALE16, hdr + len(texts))
@@ -87,6 +120,6 @@ if __name__ == "__main__":
                     "-o", os.path.join(OUT_CALC, "CFTUTOR.8xv"), "-l", "1"], check=True,
                    stdin=subprocess.DEVNULL)
     os.remove(tmp)
-    preview(os.path.join(OUT_PREV, "tutorial.png"), terr, land, comp,
+    preview(os.path.join(OUT_PREV, "tutorial.png"), terr, land, comp, np.zeros_like(land),
             [(int((x + 0.5) * 65536 / W), int((y + 0.5) * 65536 / H), n) for x, y, n in NATIONS], W, H)
     print(f"tutorial 160x84 land={nland} appvar={len(calc)}B")

@@ -205,7 +205,7 @@ void teams_init(bool fresh)
             t = (uint8_t)((p - 1) % n + 1);
         pl->team = t;
     }
-    g_purgK = n == 1 && !k ? 1 : k;
+    g_purgK = n != 1 ? 0 : k >= 2 ? k * 4 / 5 : 1; /* purgatory: 4/5 of the nations */
     if (fresh)
         for (p = 1; p <= g_nplayers; p++)
             for (q = 1; q <= g_nplayers; q++)
@@ -425,11 +425,7 @@ __attribute__((used)) void econ_grow_c(player_t *pl)
  * per 16 ticks toward neutral, OpenFront 0.05/tick) */
 static void econ_slow(player_t *pl)
 {
-    PROF(2, calc_max(pl));
-    if (pl == PL(HUMAN) && g_purgK) {
-        uint32_t m = pl->maxTroops * g_purgK;
-        pl->maxTroops = m > TROOP_CAP ? TROOP_CAP : m;
-    }
+    PROF(2, calc_max(pl)); /* purgatory too: a bigger army means more land */
     if (pl->traitor) pl->traitor = pl->traitor > 16 ? pl->traitor - 16 : 0;
     econ_fade(pl->rel + 1);
 }

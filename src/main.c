@@ -237,6 +237,13 @@ static const uint16_t benchAt[12] = {0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000
 static uint16_t asm_selftest(void)
 {
     uint16_t k, bad = 0;
+    /* the tables fx_tables() made at startup */
+    uint8_t *t = (uint8_t *)g_mem->hq;
+    memcpy(t, fx_logtab, 256);
+    memcpy(t + 256, fx_exptab, 512);
+    fx_tables_c();
+    bad += memcmp(t, fx_logtab, 256) != 0;
+    bad += memcmp(t + 256, fx_exptab, 512) != 0;
     /* fixed-point helpers (src/asm/fx.s): every scale of x, every exponent */
     for (k = 0; k < 3000; k++) {
         uint32_t x = ((uint32_t)rnd() << (k % 31)) ^ rnd();
@@ -370,16 +377,22 @@ static const char *const unitNames[] = {"", "City", "Defense post", "Port", "Fac
                                         "Missile silo", "SAM launcher", "Boat", "Trade ship",
                                         "Warship", "Atom bomb", "Hydrogen bomb", "MIRV", "", "Train"};
 
+static uint8_t nukeSel; /* the nuke being aimed: its ring is shown, its key fires */
+
+static void aim_nuke(uint8_t type)
+{
+    uint8_t in;
+    nukeSel = type;
+    nuke_radius(type, &in, &nukeRing);
+}
+
 static void set_menu(uint8_t m)
 {
     menu = m;
     keysDirty = true;
     nukeRing = 0;
     if (m != M_SHIP) r_sel = -1;
-    if (m == M_NUKE) {
-        uint8_t in;
-        nuke_radius(U_ATOM, &in, &nukeRing);
-    }
+    if (m == M_NUKE) aim_nuke(U_ATOM);
 }
 
 /* back on the map from a full-screen page */
@@ -528,6 +541,21 @@ static uint8_t tutStep;
 static const char *tutText; /* 0: look it up again */
 static game_cfg_t tutCfg = {0, SIZE_NORMAL, DIFF_EASY, 0, 0, 1, 1};
 
+/* text n of the tutorial map: its prompts (0-10), then the help's (see
+ * tools/tutorial.py), NUL-terminated between the nation table and the
+ * tiles; 0 without the map, or past its texts (an older map) */
+static const char *tut_str(uint8_t n)
+{
+    uint16_t size;
+    const uint8_t *m = plat_map_open(nMaps, &size), *p;
+    if (!m) return 0;
+    p = m + 21; /* variant count */
+    p += 1 + *p * 10;
+    p += 1 + *p * 18;
+    for (; n; n--) p += strlen((const char *)p) + 1;
+    return p < m + (m[30] | m[31] << 8) ? (const char *)p : 0; /* the tiles' offset */
+}
+
 static void tut_update(void)
 {
     static const uint8_t pays[] = {0, 0, 0, U_CITY, U_PORT, 0, 0, U_SILO, U_ATOM, 0, 0};
@@ -551,16 +579,7 @@ static void tut_update(void)
         if (pays[tutStep] && me->gold < unit_cost(HUMAN, pays[tutStep]))
             me->gold = unit_cost(HUMAN, pays[tutStep]);
     }
-    if (!tutText) {
-        /* the prompts follow the nation table, NUL-terminated */
-        uint16_t size;
-        const uint8_t *p = plat_map_open(nMaps, &size) + 21; /* variant count */
-        uint8_t n;
-        p += 1 + *p * 10;
-        p += 1 + *p * 18;
-        for (n = tutStep; n; n--) p += strlen((const char *)p) + 1;
-        tutText = (const char *)p;
-    }
+    if (!tutText) tutText = tut_str(tutStep);
     hud_tip(tutText);
 }
 
@@ -670,47 +689,20 @@ static void draw_keys(void)
 
 /* ---------------------------------------------------------------- screens --- */
 /* How to play: four pages. A row is led by key caps ('|' between keys), a
- * unit's sprite or a coloured word, followed by its text (\n breaks lines). */
-typedef struct {
-    uint8_t icon;  /* unit type drawn as the lead, or 0 */
-    uint8_t color; /* lead word colour; CAPS = the lead is key caps */
-    const char *lead, *text;
-} help_t;
+ * unit's sprite or a coloured word, followed by its text (\n breaks lines).
+ * The texts are in the tutorial's map file (tools/tutorial.py): the page
+ * titles, then each row's lead and text. Here each row's sprite and colour. */
 #define CAPS 0xFF
 #define HELP_PAGES 4
-
-static const char *const helpTitle[HELP_PAGES] = {"Controls", "Grow and win", "Buildings",
-                                                   "Ships, nukes, diplomacy"};
+#define HELP_TEXTS 11 /* the tutorial's prompts come first */
 static const uint8_t helpStart[HELP_PAGES + 1] = {0, 6, 12, 18, 24};
-static const help_t helpRows[] = {
-    {0, CAPS, "<|>|^|v", "Move the cursor (hold: faster)"},
-    {0, CAPS, "8|4|6|2", "Scroll the map"},
-    {0, CAPS, "+|-", "Zoom in and out"},
-    {0, CAPS, "enter", "Attack under the cursor"},
-    {0, CAPS, "clear", "Back. On the map: the pause\nmenu (resume, help, save, quit)"},
-    {0, CAPS, "y=|window|zoom|trace|graph", "\nThe actions on the bottom bar,\nwhich change with each menu"},
-
-    {0, C_GREEN, "Start", "Pick free land away from the\nothers and press Start"},
-    {0, C_RED, "Attack", "Free land first, then weak\nneighbours. More > Atk -/+"},
-    {0, C_CYAN, "Boat", "Attacks land across the sea"},
-    {0, C_WHITE, "Troops", "Grow fastest near half of your\nmaximum; cities raise it"},
-    {0, C_YELLOW, "Gold", "Comes in every second, from\ntrade ships and from trains"},
-    {0, C_GREEN, "Win", "Own 80% of the land"},
-
-    {U_CITY, C_WHITE, "City", "Raises your troop maximum"},
-    {U_PORT, C_WHITE, "Port", "Sends trade ships: gold"},
-    {U_FACTORY, C_WHITE, "Factory", "Rails to cities and ports;\ntrains earn gold at stops"},
-    {U_POST, C_WHITE, "Defense post", "Nearby land is costly\nto take"},
-    {U_SILO, C_WHITE, "Missile silo", "Launches nukes"},
-    {U_SAM, C_WHITE, "SAM launcher", "Shoots nukes down"},
-
-    {U_BOAT, C_CYAN, "Boat", "Carries an attack overseas"},
-    {U_TRADE, C_WHITE, "Trade ship", "Gold for both ports"},
-    {U_WARSHIP, C_WHITE, "Warship", "Sinks boats, steals trade.\nOn it, Ship sends it away"},
-    {U_ATOM, C_ORANGE, "Nukes", "Atom, Hydrogen, MIRV:\nfire from a missile silo"},
-    {0, C_CYAN, "Diplomacy", "More > Diplo: ally, betray,\ntarget, embargo"},
-    {0, C_YELLOW, "Info", "More > Info: your nation\nand the leaderboard"},
-};
+static const uint8_t helpIcon[24] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                     U_CITY, U_PORT, U_FACTORY, U_POST, U_SILO, U_SAM,
+                                     U_BOAT, U_TRADE, U_WARSHIP, U_ATOM, 0, 0};
+static const uint8_t helpColor[24] = {CAPS, CAPS, CAPS, CAPS, CAPS, CAPS,
+                                      C_GREEN, C_RED, C_CYAN, C_WHITE, C_YELLOW, C_GREEN,
+                                      C_WHITE, C_WHITE, C_WHITE, C_WHITE, C_WHITE, C_WHITE,
+                                      C_CYAN, C_WHITE, C_WHITE, C_ORANGE, C_CYAN, C_YELLOW};
 
 /* title: offer the tutorial (returns true when chosen) */
 static bool help_screen(bool title)
@@ -723,7 +715,11 @@ static bool help_screen(bool title)
         int y = 34;
         hud_panel();
         hud_center("HOW TO PLAY", 4, C_YELLOW);
-        hud_text(helpTitle[page], 8, 18, C_WHITE);
+        if (!tut_str(HELP_TEXTS + HELP_PAGES + 2 * 24 - 1)) { /* no texts in the tutorial map */
+            hud_center("Send CFTUTOR.8xv for the tutorial", 100, C_WHITE);
+            goto keys;
+        }
+        hud_text(tut_str(HELP_TEXTS + page), 8, 18, C_WHITE);
         buf[0] = (char)('1' + page);
         buf[1] = '/';
         buf[2] = (char)('0' + HELP_PAGES);
@@ -732,10 +728,11 @@ static bool help_screen(bool title)
         gfx_SetColor(C_GREY);
         gfx_HorizLine_NoClip(8, 29, SCR_W - 16);
         for (k = helpStart[page]; k < helpStart[page + 1]; k++) {
-            const help_t *h = &helpRows[k];
-            if (h->color == CAPS) {
+            const char *lead = tut_str(HELP_TEXTS + HELP_PAGES + 2 * k);
+            uint8_t icon = helpIcon[k], color = helpColor[k];
+            if (color == CAPS) {
                 /* key caps, one per '|'-separated name */
-                const char *p = h->lead;
+                const char *p = lead;
                 int x = 8;
                 while (*p) {
                     uint8_t n = 0;
@@ -744,13 +741,14 @@ static bool help_screen(bool title)
                     if (*p) p++;
                     x += hud_keycap(buf, x, y - 3) + 3;
                 }
-            } else if (h->icon) {
-                r_icon(h->icon, 16, y + 3);
-                hud_text(h->lead, 30, y, h->color);
+            } else if (icon) {
+                r_icon(icon, 16, y + 3);
+                hud_text(lead, 30, y, color);
             } else
-                hud_text(h->lead, 8, y, h->color);
-            y = hud_lines(h->text, h->icon ? 130 : 104, y, C_WHITE) + 9;
+                hud_text(lead, 8, y, color);
+            y = hud_lines(lead + strlen(lead) + 1, icon ? 130 : 104, y, C_WHITE) + 9;
         }
+    keys:
         hud_keys(keys, 0, 0);
         k = wait_key();
         if (k == K_F1 || k == K_LEFT || k == K_F2 || k == K_RIGHT || k == K_ENTER)
@@ -1194,9 +1192,8 @@ static void stats_new_game(void)
     }
 }
 
-static void stats_screen(void)
+static void stats_page(void)
 {
-    static const char *const keys[5] = {"", "", "", "", "Back"};
     static const char *const label[ST_N] = {
         "Time played", "Games played", "Games won", "Games lost", "Purgatory wins",
         "Best land share", "Gold earned", "Troops sent", "Tiles taken", "Buildings placed",
@@ -1221,9 +1218,41 @@ static void stats_screen(void)
             row(label[i], buf, col[i]);
         }
     }
-    hud_keys(keys, 0, 0);
-    while ((i = wait_key()) != K_CLEAR && i != K_F5 && i != K_ENTER)
-        ;
+}
+
+/* the project: version, link, credits */
+static void about_page(void)
+{
+    page_title("ABOUT", 0);
+    hud_center("CalcFront " CF_VERSION, 40, C_WHITE);
+    hud_center("A fan remake of OpenFront.io", 56, C_DIM);
+    hud_center("github.com/ArthusPVP/CalcFront", 80, C_CYAN);
+    hud_center("maps (c) OpenFront, CC BY-SA 4.0", 104, C_DIM);
+    hud_center("Built with the CE C toolchain and libraries", 120, C_DIM);
+    hud_center("Code written with Claude, an AI", 136, C_DIM);
+}
+
+/* title > Stats: your statistics, then About */
+static void stats_screen(void)
+{
+    static const char *const keys[5] = {"Stats", "About", "", "", "Back"};
+    uint8_t page = 0, k, col[5] = {0, 0, C_WHITE, C_WHITE, C_WHITE};
+    for (;;) {
+        if (page)
+            about_page();
+        else
+            stats_page();
+        col[0] = page ? C_DIM : C_YELLOW;
+        col[1] = page ? C_YELLOW : C_DIM;
+        hud_keys(keys, 0, col);
+        k = wait_key();
+        if (k == K_F1 || k == K_LEFT)
+            page = 0;
+        else if (k == K_F2 || k == K_RIGHT)
+            page = 1;
+        else if (k == K_CLEAR || k == K_F5 || k == K_ENTER)
+            break;
+    }
 }
 
 /* the home screen's backdrop: the first map (World if present) with a few
@@ -1263,8 +1292,8 @@ static void title_backdrop(void)
         grow(TILE(mn->x, mn->y), k, (uint8_t)(60 + rnd_n(150)));
     }
     r_player_colors();
-    vy0 = 4;
-    vh = 128;
+    vy0 = 0; /* the whole screen above the keys, the logo on top */
+    vh = keysY;
     r_backdrop();
     /* take the nations off again: the map is then as loaded, and the setup
      * screen can use it without unpacking it a second time */
@@ -1326,6 +1355,14 @@ static void self_test(void)
 
 /* returns 0 to quit, 1 for a new game, 2 to continue the saved one, 3 for
  * the tutorial */
+/* a line of the title's tagline: double size, white on a drop shadow */
+static void big_line(const char *s, uint8_t y)
+{
+    int x = (SCR_W - (int)gfx_GetStringWidth(s)) / 2;
+    hud_text(s, x + 2, y + 2, C_SHADOW);
+    hud_text(s, x, y, C_WHITE);
+}
+
 static uint8_t title_screen(void)
 {
     static const char *const keys[5] = {"New game", "Continue", "Help", "Stats", "Quit"};
@@ -1336,18 +1373,20 @@ static uint8_t title_screen(void)
     for (;;) {
         hud_panel();
         if (nMaps) PROF_BOOT(0, title_backdrop());
-        hud_logo(12);
-        hud_center("Conquer the world, one tile at a time", 140, C_WHITE);
+        hud_logo(16);
+        gfx_SetTextScale(2, 2);
+        big_line("Conquer the world,", 64);
+        big_line("one tile at a time", 84);
+        gfx_SetTextScale(1, 1);
+        if (loadErr) { /* a saved game shows as the Continue key in colour */
+            gfx_SetColor(C_PANEL);
+            gfx_FillRectangle_NoClip(0, keysY - 14, SCR_W, 14);
+            hud_center(loadErr, keysY - 11, C_YELLOW);
+        }
         if (!nMaps) {
             hud_center("No map files found!", 70, C_YELLOW);
             hud_center("Send the CF*.8xv files from maps/calc", 86, C_WHITE);
-        } else if (loadErr || cont)
-            hud_center(loadErr ? loadErr : "Your saved game is waiting", 156, loadErr ? C_YELLOW : C_CYAN);
-        hud_center("A fan remake of OpenFront.io, " CF_VERSION, 168, C_DIM);
-        hud_center("github.com/ArthusPVP/CalcFront", 180, C_WHITE);
-        hud_center("maps (c) OpenFront, CC BY-SA 4.0", 192, C_DIM);
-        hud_center("Built with the CE C toolchain and libraries", 204, C_DIM);
-        hud_center("Code written with Claude, an AI", 216, C_DIM);
+        }
         hud_keys(keys, 0, col);
         for (;;) {
             k = wait_key();
@@ -1578,7 +1617,7 @@ static void act_diplo(uint8_t k)
         me->target = me->target == o ? 0 : o;
         s = me->target ? "Target marked for your allies" : "Target cleared";
     } else {
-        me->embargo ^= BIT(o);
+        ((uint8_t *)&me->embargo)[g_bitLo[o]] ^= g_bitMask[o];
         s = mbit(&me->embargo, o) ? "Trade stopped" : "Trade resumed";
     }
     msg(s, col);
@@ -1664,7 +1703,10 @@ static void softkey(uint8_t k)
         }
         break;
     case M_NUKE:
-        if (u && launch_nuke(HUMAN, u, t)) {
+        if (u && u != nukeSel) { /* first press aims: shows that bomb's ring */
+            aim_nuke(u);
+            msg(u == U_MIRV ? "Again: fire. Warheads hit all its land" : "Press again to fire", C_ORANGE);
+        } else if (u && launch_nuke(HUMAN, u, t)) {
             msg("Missile launched!", C_RED);
             stats_add(ST_NUKES, 1);
         }
