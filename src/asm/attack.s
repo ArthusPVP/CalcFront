@@ -801,6 +801,125 @@ _atk_loop:
 .Lal_end:
 	.size	_atk_loop, .Lal_end-_atk_loop
 
+	.section	.text._ring_mask,"ax",@progbits
+	.globl	_ring_mask
+	.type	_ring_mask,@function
+_ring_mask:
+	; uint8_t ring_mask(const uint8_t *c, uint8_t p), as ring_mask_c: bit i
+	; set for the ring cells N NE E SE S SW W NW of the tile at c that are
+	; not p's land; 0 when fewer than two of N E S W are (the diagonals are
+	; then not read).
+	; A cell is p's land when (b xor p) & 127 is 32, 64 or 96: owner bits 0
+	; (p < 32 leaves bits 5-7 alone), terrain not 0; bit 7 is fallout.
+	; Registers: IY the row of the cells, DE map width, B p, C the mask.
+	ld	iy, 0
+	add	iy, sp
+	ld	b, (iy + 6)
+	ld	hl, (iy + 3)
+	ld	de, 0
+	ld	a, (_g_W)
+	ld	e, a
+	ld	a, (_g_W + 1)
+	ld	d, a
+	or	a, a
+	sbc	hl, de
+	push	hl
+	pop	iy			; the row above
+	ld	c, 0
+	ld	a, (iy)			; N
+	call	.Lrm_open
+	jr	z, .Lrm_1
+	set	0, c
+.Lrm_1:
+	add	iy, de			; t's row
+	ld	a, (iy + 1)		; E
+	call	.Lrm_open
+	jr	z, .Lrm_2
+	set	2, c
+.Lrm_2:
+	ld	a, (iy - 1)		; W
+	call	.Lrm_open
+	jr	z, .Lrm_3
+	set	6, c
+.Lrm_3:
+	add	iy, de			; the row below
+	ld	a, (iy)			; S
+	call	.Lrm_open
+	jr	z, .Lrm_4
+	set	4, c
+.Lrm_4:
+	ld	a, c			; two or more open?
+	dec	a
+	and	a, c
+	ret	z			; A = 0
+	ld	a, (iy + 1)		; SE
+	call	.Lrm_open
+	jr	z, .Lrm_5
+	set	3, c
+.Lrm_5:
+	ld	a, (iy - 1)		; SW
+	call	.Lrm_open
+	jr	z, .Lrm_6
+	set	5, c
+.Lrm_6:
+	push	hl
+	pop	iy			; the row above
+	ld	a, (iy + 1)		; NE
+	call	.Lrm_open
+	jr	z, .Lrm_7
+	set	1, c
+.Lrm_7:
+	ld	a, (iy - 1)		; NW
+	call	.Lrm_open
+	jr	z, .Lrm_8
+	set	7, c
+.Lrm_8:
+	ld	a, c
+	ret
+.Lrm_open:				; NZ: the tile in A is open (not B's land)
+	xor	a, b
+	and	a, 127
+	jr	z, .Lrm_water		; water with owner bits p
+	and	a, 31			; Z: owner p (on land)
+	ret
+.Lrm_water:
+	inc	a
+	ret
+.Lrm_end:
+	.size	_ring_mask, .Lrm_end-_ring_mask
+
+	.section	.text._find_land,"ax",@progbits
+	.globl	_find_land
+	.type	_find_land,@function
+_find_land:
+	; const uint8_t *find_land(const uint8_t *q, uint24_t n, uint8_t p), as
+	; find_land_c: the first tile of p's land among the n >= 1 tiles from q,
+	; or 0. CPI steps HL and counts BC down (P/V: BC not 0); its compare is
+	; not used. Registers: HL tile, BC tiles left, E p.
+	ld	iy, 0
+	add	iy, sp
+	ld	hl, (iy + 3)
+	ld	bc, (iy + 6)
+	ld	e, (iy + 9)
+.Lfl_loop:
+	ld	a, (hl)
+	xor	a, e
+	and	a, 31
+	jr	z, .Lfl_own		; owner bits p
+.Lfl_next:
+	cpi
+	jp	pe, .Lfl_loop
+	or	a, a			; none
+	sbc	hl, hl
+	ret
+.Lfl_own:
+	ld	a, (hl)			; land?
+	and	a, 96
+	jr	z, .Lfl_next
+	ret
+.Lfl_end:
+	.size	_find_land, .Lfl_end-_find_land
+
 	.section	.text._atk_setup,"ax",@progbits
 	.globl	_atk_setup
 	.type	_atk_setup,@function

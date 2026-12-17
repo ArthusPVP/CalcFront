@@ -80,18 +80,23 @@ static const kb_lkey_t keymap[K_COUNT] = {
     kb_Key8, kb_Key2, kb_Key4, kb_Key6, kb_KeyMath, kb_KeyApps};
 
 static uint8_t hold[K_COUNT]; /* frames held, 1 = just pressed */
-static clock_t pressT[K_COUNT], repT[K_COUNT], scanT;
+/* The clock's low 24 bits, for timing keys, messages and ticks in native
+ * maths. They wrap every 512 s: only short spans are measured with them, as
+ * clock24() - start, so a wrap can at worst make one span last longer. */
+static unsigned clock24(void) { return (unsigned)clock(); }
+
+static unsigned pressT[K_COUNT], repT[K_COUNT], scanT; /* clock24() times */
 
 /* auto-repeat in real time: frames can be very short when little happens */
-#define REP_DELAY (CLOCKS_PER_SEC * 3 / 10)
-#define REP_EVERY (CLOCKS_PER_SEC * 7 / 100)
-#define FAST_AFTER (CLOCKS_PER_SEC * 7 / 10)
+#define REP_DELAY (unsigned)(CLOCKS_PER_SEC * 3 / 10)
+#define REP_EVERY (unsigned)(CLOCKS_PER_SEC * 7 / 100)
+#define FAST_AFTER (unsigned)(CLOCKS_PER_SEC * 7 / 10)
 
 static void keys_scan(void)
 {
     uint8_t i;
     kb_Scan();
-    scanT = clock();
+    scanT = clock24();
     for (i = 0; i < K_COUNT; i++) {
         if (kb_IsDown(keymap[i])) {
             if (hold[i] < 250) hold[i]++;
@@ -194,12 +199,12 @@ void plat_map_tiles(const uint8_t *data, uint16_t ntiles, uint8_t comp)
 static char msgBuf[48];
 static uint8_t msgColor;
 static uint8_t msgFrames; /* 0 = no message, 1 = timed, 255 = stays */
-static clock_t msgUntil;
-#define MSG_TIME (CLOCKS_PER_SEC * 3)
+static unsigned msgT; /* clock24() when shown */
+#define MSG_TIME (unsigned)(CLOCKS_PER_SEC * 3)
 static bool infoDirty, keysDirty;
 static uint8_t reqPlayer;
-static clock_t reqUntil;
-#define REQ_TIME (CLOCKS_PER_SEC * 20)
+static unsigned reqT; /* clock24() when asked */
+#define REQ_TIME (unsigned)(CLOCKS_PER_SEC * 20)
 
 enum { M_MAIN, M_BUILD, M_BUILD2, M_NUKE, M_MORE, M_DIPLO, M_SHIP, M_REQ, M_SPAWN, M_PAUSE, M_END,
        M_WATER /* the keys of M_BUILD with the cursor on water */ };
@@ -369,7 +374,7 @@ static void msg(const char *s, uint8_t color)
     strncpy(msgBuf, s, sizeof msgBuf - 1);
     msgColor = color;
     msgFrames = 1;
-    msgUntil = clock() + MSG_TIME;
+    msgT = clock24();
     infoDirty = true;
 }
 
@@ -426,7 +431,7 @@ void ui_event(uint8_t type, uint8_t a, uint8_t b)
     if (type == EV_LOST_UNIT && a == U_TRADE) return; /* trade ships come and go */
     if (type == EV_ALLY_REQ) {
         reqPlayer = a;
-        reqUntil = clock() + REQ_TIME;
+        reqT = clock24();
         if (menu < M_REQ) {
             menuBack = menu == M_SHIP ? M_MAIN : menu;
             set_menu(M_REQ);
@@ -558,26 +563,31 @@ static const char *tut_str(uint8_t n)
 
 static void tut_update(void)
 {
-    static const uint8_t pays[] = {0, 0, 0, U_CITY, U_PORT, 0, 0, U_SILO, U_ATOM, 0, 0};
+    /* the unit each step asks for, which the tutorial pays for */
+    static const uint8_t asks[] = {0, 0, 0, U_CITY, U_PORT, 0, 0, U_SILO, U_ATOM, 0, 0};
     player_t *me = &g_pl[HUMAN];
     bool done = false;
     switch (tutStep) {
     case 0: done = me->alive; break;
     case 1: done = me->tiles > 9; break;
     case 2: done = me->ratio != 20; break;
-    case 3: done = count_units(HUMAN, U_CITY); break;
-    case 4: done = count_units(HUMAN, U_PORT); break;
+    case 3: /* city */
+    case 4: /* port */
+    case 7: /* silo */
+        done = count_units(HUMAN, asks[tutStep]);
+        break;
     case 5: done = me->boats; break;
     case 6: done = me->allies; break;
-    case 7: done = count_units(HUMAN, U_SILO); break;
     case 8: done = g_landLeft < g_mi.land; break; /* a nuke landed */
     case 9: done = g_winner; break;
     }
     if (done) {
-        tutStep++;
+        uint8_t u = asks[++tutStep];
         tutText = 0;
-        if (pays[tutStep] && me->gold < unit_cost(HUMAN, pays[tutStep]))
-            me->gold = unit_cost(HUMAN, pays[tutStep]);
+        if (u) {
+            uint32_t cost = unit_cost(HUMAN, u);
+            if (me->gold < cost) me->gold = cost;
+        }
     }
     if (!tutText) tutText = tut_str(tutStep);
     hud_tip(tutText);
@@ -808,7 +818,7 @@ static void list_row(const char *label, uint8_t col)
 /* everything about your nation that the slim status bar leaves out */
 static void you_page(void)
 {
-    const player_t *me = &g_pl[HUMAN];
+    const player_t *me = &g_pl[HUMAN], *pl;
     const attack_t *a;
     char buf[64], *p;
     uint8_t i, n, alive = 0, rank = 1;
@@ -828,10 +838,10 @@ static void you_page(void)
     list_row("Attacking", C_ORANGE);
     rowf("Gold", C_YELLOW, "$%n", me->gold);
 
-    for (i = 1; i <= g_nplayers; i++)
-        if (g_pl[i].alive) {
+    for (i = 1, pl = &g_pl[1]; i <= g_nplayers; i++, pl++)
+        if (pl->alive) {
             alive++;
-            rank += g_pl[i].tiles > me->tiles;
+            rank += pl->tiles > me->tiles;
         }
     rowf("Land", C_GREEN, "%p   rank %d of %d", (int)land_pct100(HUMAN), (unsigned)rank, (unsigned)alive);
 
@@ -845,7 +855,7 @@ static void you_page(void)
     for (i = 2; i <= g_nplayers; i++)
         if (MY_ALLY(i) && !TEAMMATE(HUMAN, i)) {
             uint16_t left = (uint16_t)(me->allyUntil[i] - (uint16_t)(g_tick >> 4));
-            list_add("%s %T", g_pl[i].name, (uint32_t)left * 16 / 10);
+            list_add("%s %T", g_pl[i].name, (uint32_t)((unsigned)left * 16 / 10)); /* fits in 24 bits */
         }
     list_row("Allies", C_CYAN);
 
@@ -854,8 +864,8 @@ static void you_page(void)
         if (a->active && a->def == HUMAN && !a->retreat) list_add("%s %t", g_pl[a->att].name, a->troops);
     list_row("Attacked by", *buf ? C_RED : C_WHITE);
 
-    for (i = 2; i <= g_nplayers; i++)
-        if (g_pl[i].alive && mbit(&me->embargo, i)) list_add("%s", g_pl[i].name);
+    for (i = 2, pl = &g_pl[2]; i <= g_nplayers; i++, pl++)
+        if (pl->alive && mbit(&me->embargo, i)) list_add("%s", pl->name);
     list_row("Embargo", C_WHITE);
 
     if (me->target && g_pl[me->target].alive) row("Target", g_pl[me->target].name, C_WHITE);
@@ -942,31 +952,34 @@ static void teams_page(void)
     }
 }
 
-/* More > Info: your nation, the leaderboard, and the teams in team mode */
-static void info_screen(void)
+/* a set of full-screen pages, one soft key each (the shown one in yellow),
+ * Back on the last key; the arrows step through the pages */
+static void page_set(const char *const *keys, void (*const *draw)(void), uint8_t n)
 {
-    static const char *keys[5] = {"You", "Ranks", "", "", "Back"};
-    uint8_t page = 0, k, col[5] = {C_WHITE, C_WHITE, C_WHITE, C_WHITE, C_WHITE};
-    keys[2] = g_cfg.teams ? "Teams" : "";
+    uint8_t page = 0, k, col[5];
     for (;;) {
-        if (page == 2)
-            teams_page();
-        else if (page)
-            ranks_page();
-        else
-            you_page();
-        for (k = 0; k < 3; k++) col[k] = page == k ? C_YELLOW : C_DIM;
+        draw[page]();
+        for (k = 0; k < 5; k++) col[k] = k >= n ? C_WHITE : page == k ? C_YELLOW : C_DIM;
         hud_keys(keys, 0, col);
         k = wait_key();
-        if (k == K_F1 || k == K_F2 || (k == K_F3 && g_cfg.teams))
-            page = k; /* K_F1..K_F3 are 0..2 */
+        if (k < n)
+            page = k; /* K_F1, K_F2... are 0, 1... */
         else if (k == K_LEFT && page)
             page--;
-        else if (k == K_RIGHT && page < (g_cfg.teams ? 2 : 1))
+        else if (k == K_RIGHT && page + 1 < n)
             page++;
         else if (k == K_CLEAR || k == K_F5 || k == K_ENTER)
             break;
     }
+}
+
+/* More > Info: your nation, the leaderboard, and the teams in team mode */
+static void info_screen(void)
+{
+    static const char *keys[5] = {"You", "Ranks", "", "", "Back"};
+    static void (*const pages[3])(void) = {you_page, ranks_page, teams_page};
+    keys[2] = g_cfg.teams ? "Teams" : "";
+    page_set(keys, pages, g_cfg.teams ? 3 : 2);
 }
 
 /* ---------------------------------------------------------------- saves --- */
@@ -1220,39 +1233,38 @@ static void stats_page(void)
     }
 }
 
+/* a page of fixed centred lines (About, the low-RAM help) */
+typedef struct {
+    const char *text;
+    uint8_t y, color;
+} text_line_t;
+
+static void center_lines(const text_line_t *line, uint8_t n)
+{
+    for (; n; n--, line++) hud_center(line->text, line->y, line->color);
+}
+
 /* the project: version, link, credits */
 static void about_page(void)
 {
+    static const text_line_t lines[] = {
+        {"CalcFront " CF_VERSION, 40, C_WHITE},
+        {"A fan remake of OpenFront.io", 56, C_DIM},
+        {"github.com/ArthusPVP/CalcFront", 80, C_CYAN},
+        {"maps (c) OpenFront, CC BY-SA 4.0", 104, C_DIM},
+        {"Built with the CE C toolchain and libraries", 120, C_DIM},
+        {"Code written with Claude, an AI", 136, C_DIM},
+    };
     page_title("ABOUT", 0);
-    hud_center("CalcFront " CF_VERSION, 40, C_WHITE);
-    hud_center("A fan remake of OpenFront.io", 56, C_DIM);
-    hud_center("github.com/ArthusPVP/CalcFront", 80, C_CYAN);
-    hud_center("maps (c) OpenFront, CC BY-SA 4.0", 104, C_DIM);
-    hud_center("Built with the CE C toolchain and libraries", 120, C_DIM);
-    hud_center("Code written with Claude, an AI", 136, C_DIM);
+    center_lines(lines, sizeof lines / sizeof *lines);
 }
 
 /* title > Stats: your statistics, then About */
 static void stats_screen(void)
 {
     static const char *const keys[5] = {"Stats", "About", "", "", "Back"};
-    uint8_t page = 0, k, col[5] = {0, 0, C_WHITE, C_WHITE, C_WHITE};
-    for (;;) {
-        if (page)
-            about_page();
-        else
-            stats_page();
-        col[0] = page ? C_DIM : C_YELLOW;
-        col[1] = page ? C_YELLOW : C_DIM;
-        hud_keys(keys, 0, col);
-        k = wait_key();
-        if (k == K_F1 || k == K_LEFT)
-            page = 0;
-        else if (k == K_F2 || k == K_RIGHT)
-            page = 1;
-        else if (k == K_CLEAR || k == K_F5 || k == K_ENTER)
-            break;
-    }
+    static void (*const pages[2])(void) = {stats_page, about_page};
+    page_set(keys, pages, 2);
 }
 
 /* the home screen's backdrop: the first map (World if present) with a few
@@ -1410,7 +1422,10 @@ static const char *const mulNames[N_MULS] = {"x0.5", "x1", "x1.5", "x2", "x3", "
 #define SETUP_ROWS 8
 #define SETUP_H 111
 /* teams: most teams for the nations chosen (two players or more each) */
-#define MAX_TEAMS (cfg.nations < 3 ? 2 : (uint8_t)((cfg.nations + 1) / 2))
+static uint8_t max_teams(void) { return cfg.nations < 3 ? 2 : (uint8_t)((cfg.nations + 1) / 2); }
+
+/* nations: as many as the map has, 24 at most */
+static uint8_t max_nations(void) { return g_mi.nnations > 24 ? 24 : g_mi.nnations; }
 
 /* The Konami code on this screen (up up down down left right left right,
  * then B and A: the APPS and MATH keys) switches pro mode on or off. */
@@ -1469,13 +1484,11 @@ static void setup_draw(uint8_t sel, const char *note)
 
 static void setup_load_map(void)
 {
-    uint8_t maxN;
     memset(g_un, 0, sizeof g_un);
     g_unHi = 0;
     if (cfg.size >= map_variants(cfg.map)) cfg.size = SIZE_NORMAL;
     if (!map_load_tiles(cfg.map, cfg.size)) return;
-    maxN = g_mi.nnations > 24 ? 24 : g_mi.nnations;
-    if (cfg.nations > maxN) cfg.nations = maxN;
+    if (cfg.nations > max_nations()) cfg.nations = max_nations();
     if (cfg.tribes > 30 - cfg.nations) cfg.tribes = (uint8_t)(30 - cfg.nations);
     vy0 = SETUP_H;
     vh = 240 - SETUP_H;
@@ -1502,23 +1515,23 @@ static bool setup_screen(void)
             sel = cycle(sel, SETUP_ROWS, k == K_DOWN);
         else if (k == K_LEFT || k == K_RIGHT) {
             bool right = k == K_RIGHT;
-            uint8_t *v = (uint8_t *)&cfg + sel, maxN = g_mi.nnations > 24 ? 24 : g_mi.nnations;
+            uint8_t *v = (uint8_t *)&cfg + sel;
             if (sel == 3 || sel == 4) { /* nations, tribes: 30 players at most */
                 if (!right) {
                     if (*v) --*v;
-                } else if (cfg.nations + cfg.tribes < 30 && (sel == 4 || cfg.nations < maxN))
+                } else if (cfg.nations + cfg.tribes < 30 && (sel == 4 || cfg.nations < max_nations()))
                     ++*v;
-            } else if (sel == 7) { /* free for all, 2 teams ... MAX_TEAMS teams, purgatory */
+            } else if (sel == 7) { /* free for all, 2 teams ... max_teams() teams, purgatory */
                 if (right)
-                    cfg.teams = cfg.teams == 1 ? 0 : cfg.teams >= MAX_TEAMS ? 1 : cfg.teams ? cfg.teams + 1 : 2;
+                    cfg.teams = cfg.teams == 1 ? 0 : cfg.teams >= max_teams() ? 1 : cfg.teams ? cfg.teams + 1 : 2;
                 else
-                    cfg.teams = cfg.teams == 0 ? 1 : cfg.teams == 1 ? MAX_TEAMS : cfg.teams == 2 ? 0 : cfg.teams - 1;
+                    cfg.teams = cfg.teams == 0 ? 1 : cfg.teams == 1 ? max_teams() : cfg.teams == 2 ? 0 : cfg.teams - 1;
             } else { /* map, size, difficulty, gold, troops: cycle */
                 uint8_t n = sel == 0 ? nMaps : sel == 1 ? g_mi.nvar > 1 ? 2 : 1 : sel == 2 ? 4 : N_MULS;
                 *v = cycle(*v, n, right);
                 if (sel < 2 && n > 1) setup_load_map();
             }
-            if (cfg.teams > MAX_TEAMS) cfg.teams = MAX_TEAMS; /* fewer nations */
+            if (cfg.teams > max_teams()) cfg.teams = max_teams(); /* fewer nations */
         }
     }
 }
@@ -1762,11 +1775,11 @@ static void menu_banner(uint8_t m, const char *a, const char *b, uint8_t col)
 }
 
 /* back to the main menu with the game running; returns the time to tick from */
-static clock_t play_on(void)
+static unsigned play_on(void)
 {
     set_menu(M_MAIN);
     r_request_full();
-    return clock();
+    return clock24();
 }
 
 /* Pause menu > Save. Only while you are still in the game. */
@@ -1788,11 +1801,11 @@ static void act_save(void)
  * the game was just loaded */
 static bool play(bool resume)
 {
-    clock_t last, hudT = 0;
+    unsigned last, hudT = 0; /* clock24() times */
     uint8_t hudN = 0;
     bool spawned = resume, moved;
     uint8_t endSeen; /* end banners already shown: 1 defeat, 2 winner */
-    const clock_t period = CLOCKS_PER_SEC / 10;
+    const unsigned period = CLOCKS_PER_SEC / 10;
 
     if (!resume) {
 #ifdef CF_PERF
@@ -1827,7 +1840,6 @@ static bool play(bool resume)
     endSeen = g_winner ? 2 : 0; /* a loaded game played on after its winner */
     stT0 = clock();
     stats_base();
-    reqUntil = 0;
     msgFrames = 0;
     map_redraw();
 #ifdef CF_PERF
@@ -1879,7 +1891,7 @@ static bool play(bool resume)
         msgFrames = 255;
     }
     keys_wait_release();
-    last = clock();
+    last = clock24();
 
     for (;;) {
         uint8_t i, step;
@@ -1944,7 +1956,7 @@ static bool play(bool resume)
                         path_ready(); /* the rest of the route guide, if any */
                         stats_new_game();
                         spawned = true;
-                        last = clock();
+                        last = clock24();
                         set_menu(M_MAIN);
                         msg("Good luck! Attack free land to grow", C_GREEN);
                     } else
@@ -1982,13 +1994,12 @@ static bool play(bool resume)
 
         /* simulation */
         if (spawned && menu < M_SPAWN) {
-            clock_t now = clock(), per = period / speed;
+            unsigned now = clock24(), per = period / speed;
             uint8_t n = 0;
             /* catching up: at most `speed` ticks a frame, and none started
              * after a tenth of a second (slow ticks slow the game down rather
              * than freeze the screen and the keys) */
-            while ((clock_t)(now - last) >= per && n < speed &&
-                   (clock_t)(clock() - now) < period) {
+            while (now - last >= per && n < speed && clock24() - now < period) {
                 game_tick();
                 stats_tick();
 #ifdef CF_SELFTEST
@@ -2005,11 +2016,11 @@ static bool play(bool resume)
                 last += per;
                 n++;
             }
-            if ((clock_t)(now - last) > period * 3) last = now;
+            if (now - last > period * 3) last = now;
 #ifdef CF_PERF
             {
                 static uint16_t frames;
-                static clock_t t0;
+                static unsigned t0;
                 frames++;
                 if (n && (g_tick % 100) < n) {
                     uint8_t k, units = 0;
@@ -2033,7 +2044,7 @@ static bool play(bool resume)
 #endif
             /* the status bar every 0.4 s, the keys and info line every 1.6 s
              * (real time: at x4 speed, per tick would be every frame) */
-            if (n && (clock_t)(now - hudT) >= CLOCKS_PER_SEC * 4 / 10) {
+            if (n && now - hudT >= (unsigned)(CLOCKS_PER_SEC * 4 / 10)) {
 #ifdef CF_PERF
                 clock_t th = clock();
                 PROF(15, hud_top());
@@ -2051,7 +2062,7 @@ static bool play(bool resume)
 #ifdef CF_PERF
             if (0) { /* benchmark: leave requests pending, as the PC harness does */
 #else
-            if (menu == M_REQ && ((long)(clock() - reqUntil) >= 0 || !mbit(&g_pl[HUMAN].reqFrom, reqPlayer))) {
+            if (menu == M_REQ && (clock24() - reqT >= REQ_TIME || !mbit(&g_pl[HUMAN].reqFrom, reqPlayer))) {
 #endif
                 if (mbit(&g_pl[HUMAN].reqFrom, reqPlayer)) ally_answer(reqPlayer, HUMAN, false);
                 set_menu(menuBack);
@@ -2082,7 +2093,7 @@ static bool play(bool resume)
         clock_t hudT0 = clock();
         if (infoDirty || keysDirty) perfDirty = true;
 #endif
-        if (msgFrames == 1 && (long)(clock() - msgUntil) >= 0) {
+        if (msgFrames == 1 && clock24() - msgT >= MSG_TIME) {
             msgFrames = 0;
             infoDirty = true;
         }
@@ -2116,17 +2127,20 @@ int main(void)
     gfx_SetTextTransparentColor(255);
     gfx_SetTextBGColor(255);
     if (!mem) {
+        static const text_line_t lines[] = {
+            {"Not enough free RAM", 30, C_YELLOW},
+            {"CalcFront needs 21K of free RAM", 50, C_WHITE},
+            {"1. Archive your programs and variables:", 76, C_WHITE},
+            {"2nd + (mem), 2, 1, then enter on each item", 90, C_WHITE},
+            {"(a * in front of a name means archived)", 104, C_DIM},
+            {"2. Still not enough? Reset the RAM:", 130, C_WHITE},
+            {"2nd + (mem), 7, 1, 2", 144, C_WHITE},
+            {"Resetting the RAM DELETES everything", 166, C_RED},
+            {"that is not archived!", 180, C_RED},
+            {"press any key", 210, C_DIM},
+        };
         hud_panel();
-        hud_center("Not enough free RAM", 30, C_YELLOW);
-        hud_center("CalcFront needs 21K of free RAM", 50, C_WHITE);
-        hud_center("1. Archive your programs and variables:", 76, C_WHITE);
-        hud_center("2nd + (mem), 2, 1, then enter on each item", 90, C_WHITE);
-        hud_center("(a * in front of a name means archived)", 104, C_DIM);
-        hud_center("2. Still not enough? Reset the RAM:", 130, C_WHITE);
-        hud_center("2nd + (mem), 7, 1, 2", 144, C_WHITE);
-        hud_center("Resetting the RAM DELETES everything", 166, C_RED);
-        hud_center("that is not archived!", 180, C_RED);
-        hud_center("press any key", 210, C_DIM);
+        center_lines(lines, sizeof lines / sizeof *lines);
         wait_key();
         gfx_End();
         return 0;

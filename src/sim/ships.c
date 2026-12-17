@@ -152,7 +152,7 @@ static tile_t landing_near(tile_t target, uint8_t seas, uint8_t *comp)
     lBd = (unsigned)-1;
     for (r = 0; r <= LAND_R; r++) {
         for (y = lCy - r; y <= lCy + r; y++) {
-            int step = (y == lCy - r || y == lCy + r || !r) ? 1 : 2 * r; /* ring only */
+            int step = (y == lCy - r || y == lCy + r) ? 1 : 2 * r; /* ring only */
             for (x = lCx - r; x <= lCx + r; x += step) landing_try(x, y);
         }
         if (lBest != NO_TILE && lBd <= (unsigned)((r + 1) * (r + 1))) break;
@@ -172,7 +172,7 @@ static tile_t landing_near(tile_t target, uint8_t seas, uint8_t *comp)
 
 bool launch_boat(uint8_t p, tile_t target, uint32_t troops)
 {
-    player_t *pl = &g_pl[p];
+    player_t *pl = PL(p);
     uint8_t comp = 0, def, slot, seas;
     tile_t land, src, w0, w1;
     unit_t *u;
@@ -227,20 +227,16 @@ void boat_tick(unit_t *u)
     if (!r) return;
     del_unit(u);
     if (!PL(p)->alive) return;
-    if (r == 2) {
-        add_troops(p, troops);
-        return;
-    }
     o = OWNER_OF(land);
-    if (o == p || (o && ALLIED(p, o))) {
-        add_troops(p, troops);
-        return;
+    /* landed on a foe's (or no one's) coast: take it and attack from there */
+    if (r != 2 && o != p && !(o && ALLIED(p, o))) {
+        ui_note(o, EV_BOAT_LAND, p, 0);
+        conquer(land, p);
+        if (!PL(p)->alive) return;
+        if (o && !PL(o)->alive) o = 0;
+        if (attack_start_at(p, o, troops, land)) return;
     }
-    ui_note(o, EV_BOAT_LAND, p, 0);
-    conquer(land, p);
-    if (!PL(p)->alive) return;
-    if (o && !PL(o)->alive) o = 0;
-    if (!attack_start_at(p, o, troops, land)) add_troops(p, troops);
+    add_troops(p, troops); /* no route, a friendly coast or no attack: troops back home */
 }
 
 /* -------------------------------------------------------------- trade --- */
@@ -266,7 +262,7 @@ void port_tick(uint8_t i)
 {
     unit_t *port = &g_un[i], *dst = 0, *u;
     uint8_t p = port->owner, comp, n = 0, k, l, slot;
-    static uint8_t cand[48]; /* static: a frame over 128 bytes costs code */
+    static unit_t *cand[48]; /* static: a frame over 128 bytes costs code */
     static uint16_t cdist[48];
     uint16_t lv, nb, close, rate, total = 0, roll;
     tile_t w0, w1;
@@ -292,7 +288,7 @@ void port_tick(uint8_t i)
         unit_t *c = &g_un[k];
         if (c->type != U_PORT || !BUILT(c) || c->owner == p || !PL(c->owner)->alive) continue;
         if (!can_trade(p, c->owner) || water_next_to(c->pos, comp) == NO_TILE) continue;
-        cand[n] = k;
+        cand[n] = c;
         cdist[n] = mdist(port->pos, c->pos);
         n++;
     }
@@ -300,20 +296,22 @@ void port_tick(uint8_t i)
     nb = n / 3 < 4 ? 4 : n / 3;
     close = (uint16_t)((300u * 16) / g_L16); /* closer than this pays badly */
     for (k = 0; k < n; k++) {
+        const unit_t *c = cand[k];
+        uint16_t d = cdist[k];
         uint8_t j, rank = 0, mult = 1;
-        if (cdist[k] >= close) {
+        if (d >= close) {
             for (j = 0; j < n; j++)
-                if (cdist[j] < cdist[k]) rank++;
+                if (cdist[j] < d) rank++;
             if (rank < nb) mult++;
-            if (ALLIED(p, g_un[cand[k]].owner)) mult++;
+            if (ALLIED(p, c->owner)) mult++;
         }
-        cdist[k] = (uint16_t)(g_un[cand[k]].level * mult); /* now the weight */
+        cdist[k] = (uint16_t)(c->level * mult); /* now the weight */
         total += cdist[k];
     }
     roll = rnd_n(total);
     for (k = 0; k < n; k++) {
         if (roll < cdist[k]) {
-            dst = &g_un[cand[k]];
+            dst = cand[k];
             break;
         }
         roll -= cdist[k];
@@ -351,6 +349,7 @@ static bool trade_redirect(unit_t *u)
     return u->dst != NO_TILE;
 }
 
+/* a trade ship sails to its port and pays both ends; a captured one pays its captor */
 void trade_tick(unit_t *u)
 {
     uint32_t g;
@@ -420,16 +419,20 @@ void warship_order(uint8_t idx, tile_t to)
 
 static bool hostile(uint8_t p, uint8_t o) { return o != p && !ALLIED(p, o); }
 
+/* the hostile ship warship u should shoot or chase: boats first, then
+ * warships, then trade ships, the nearest of a kind; 0xFF if none in range */
 static uint8_t find_target(unit_t *u, bool retreating)
 {
     uint8_t i, best = 0xFF, bestCls = 9, p = u->owner;
     uint8_t r = orig2tiles(130);
-    uint16_t bd = 0xFFFF;
+    uint16_t bd = 0xFFFF, top = (uint16_t)(ty(u->pos) - r); /* rows top .. top + 2r */
     for (i = 0; i < g_unHi; i++) {
         unit_t *o = &g_un[i];
         uint8_t cls;
         uint16_t d;
-        if (!IS_SHIP(o->type) || !hostile(p, o->owner) || o == u) continue;
+        if (!IS_SHIP(o->type)) continue;
+        /* more than r rows away is never near(): a cheap first test */
+        if ((uint16_t)(ty(o->pos) - top) > 2 * r || !hostile(p, o->owner) || o == u) continue;
         if (o->type == U_BOAT)
             cls = o->hp ? 3 : 0; /* already being shot at: low priority */
         else if (o->type == U_WARSHIP)
@@ -582,14 +585,13 @@ void warship_tick(uint8_t i)
 
     if (tg && tg->type == U_TRADE && !retreating) {
         /* chase: twice as fast, then capture alongside */
-        u->timer = ship_delay() > 2 ? ship_delay() / 2 : 1;
+        u->timer = ship_delay() / 2; /* ship_delay() >= 2 */
         if (mdist(u->pos, tg->pos) <= 1) {
             capture_trade(u, tg);
             u->aux = 0;
             return;
         }
-        path_release(u->path);
-        u->path = 0xFF;
+        route_drop(u);
         if (!ship_greedy(u, tg->pos)) u->aux = 0;
         u->tgt = NO_TILE;
         return;
@@ -607,6 +609,10 @@ void warship_tick(uint8_t i)
     if (retreating && u->tgt == NO_TILE) u->orig = WS_PATROL;
 }
 
+/* a moved one step toward b */
+static int step_toward(int a, int b) { return a < b ? a + 1 : a > b ? a - 1 : a; }
+
+/* a shell flies two tiles a tick at its target ship and hits alongside */
 void shell_tick(unit_t *u)
 {
     unit_t *t = &g_un[u->aux];
@@ -618,8 +624,8 @@ void shell_tick(unit_t *u)
     {
         int x = (int)tx(u->pos), y = (int)ty(u->pos), gx = (int)tx(t->pos), gy = (int)ty(t->pos);
         for (k = 0; k < 2 && (x != gx || y != gy); k++) {
-            x += gx > x ? 1 : (gx < x ? -1 : 0);
-            y += gy > y ? 1 : (gy < y ? -1 : 0);
+            x = step_toward(x, gx);
+            y = step_toward(y, gy);
         }
         u->pos = TILE(x, y);
     }

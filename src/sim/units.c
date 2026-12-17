@@ -244,36 +244,50 @@ static void recount(void)
     }
 }
 
-static uint32_t doubling(uint16_t n) { return n >= 3 ? 1000000 : (125000UL << n); }
+/* OpenFront prices: they rise with what you already own (levels count).
+ * Every price is a multiple of PRICE_STEP, so they are worked out in steps
+ * (24-bit maths) and multiplied once at the end. */
+#define PRICE_STEP 25000UL
 
-/* OpenFront prices: they rise with what you already own (levels count) */
+/* 125K, 250K, 500K, then 1M */
+static unsigned doubling(unsigned n) { return n >= 3 ? 40 : 5u << n; }
+
+static unsigned capped(unsigned steps, unsigned cap) { return steps > cap ? cap : steps; }
+
 uint32_t unit_cost(uint8_t p, uint8_t type)
 {
-    uint32_t c;
+    unsigned steps = 0;
     switch (type) {
     case U_CITY:
-        return doubling(levels_of(p, U_CITY));
+        steps = doubling(levels_of(p, U_CITY));
+        break;
     case U_PORT:
     case U_FACTORY:
-        return doubling(levels_of(p, U_PORT) + levels_of(p, U_FACTORY));
-    case U_POST:
-        c = (count_units(p, U_POST) + 1) * 50000UL;
-        return c > 250000 ? 250000 : c;
-    case U_SILO:
-        return 1000000;
-    case U_SAM:
-        return levels_of(p, U_SAM) ? 3000000 : 1500000;
-    case U_WARSHIP:
-        c = (count_units(p, U_WARSHIP) + 1) * 250000UL;
-        return c > 1000000 ? 1000000 : c;
-    case U_ATOM:
-        return 750000;
-    case U_HYDRO:
-        return 5000000;
-    case U_MIRV:
-        return 25000000UL + g_mirvs * 15000000UL;
+        steps = doubling(levels_of(p, U_PORT) + levels_of(p, U_FACTORY));
+        break;
+    case U_POST: /* 50K more for each, at most 250K */
+        steps = capped(2 * (count_units(p, U_POST) + 1u), 10);
+        break;
+    case U_SILO: /* 1M */
+        steps = 40;
+        break;
+    case U_SAM: /* 1.5M, then 3M */
+        steps = levels_of(p, U_SAM) ? 120 : 60;
+        break;
+    case U_WARSHIP: /* 250K more for each, at most 1M */
+        steps = capped(10 * (count_units(p, U_WARSHIP) + 1u), 40);
+        break;
+    case U_ATOM: /* 750K */
+        steps = 30;
+        break;
+    case U_HYDRO: /* 5M */
+        steps = 200;
+        break;
+    case U_MIRV: /* 25M, 15M more for each one launched */
+        steps = 1000 + g_mirvs * 600u;
+        break;
     }
-    return 0;
+    return steps * PRICE_STEP;
 }
 
 bool post_near(uint8_t owner, tile_t t)
@@ -395,10 +409,7 @@ bool launch_nuke(uint8_t p, uint8_t type, tile_t target)
     unit_t *silo = 0, *u;
     uint16_t bd = 0xFFFF, d;
     victim = IS_LAND(g_map[target]) ? OWNER_OF(target) : 0;
-    if (victim && victim != p && TEAMMATE(p, victim)) { /* never on a teammate */
-        if (p == HUMAN) ui_event(EV_BADSPOT, 0, 0);
-        return false;
-    }
+    if (victim && victim != p && TEAMMATE(p, victim)) return refuse(p, EV_BADSPOT); /* never on a teammate */
     for (i = 0; i < g_unHi; i++) {
         unit_t *s = &g_un[i];
         if (s->type == U_SILO && s->owner == p && BUILT(s) && !s->timer) {
@@ -430,30 +441,35 @@ bool launch_nuke(uint8_t p, uint8_t type, tile_t target)
     return true;
 }
 
+/* A nuke going off at c: the land within rout turns to fallout (all of it
+ * within rin, half of the rest at random), each tile with its share of its
+ * owner's troops; then the units within rout go. by: the attacker. */
 static void blast(tile_t c, uint8_t rin, uint8_t rout, uint8_t by)
 {
-    int x, y, cx = (int)tx(c), cy = (int)ty(c);
+    int cx = (int)tx(c), cy = (int)ty(c), y;
+    /* the square around c, inside the map's border */
+    int x0 = cx - rout < 1 ? 1 : cx - rout, x1 = cx + rout > (int)g_W - 2 ? (int)g_W - 2 : cx + rout;
+    int y0 = cy - rout < 1 ? 1 : cy - rout, y1 = cy + rout > (int)g_H - 2 ? (int)g_H - 2 : cy + rout;
     uint16_t in2 = (uint16_t)rin * rin, out2 = (uint16_t)rout * rout;
     uint8_t i;
     unit_t *u;
-    for (y = cy - rout; y <= cy + rout; y++) {
-        if (y < 1 || y >= (int)g_H - 1) continue;
-        for (x = cx - rout; x <= cx + rout; x++) {
-            uint16_t d2;
-            tile_t t;
+    for (y = y0; y <= y1; y++) {
+        tile_t t = TILE(x0, y);
+        /* the squared distance to c, kept up to date along the row */
+        int dx = x0 - cx, d2 = dx * dx + (y - cy) * (y - cy);
+        for (; dx <= x1 - cx; d2 += 2 * dx + 1, dx++, t++) {
             uint8_t b, o;
-            if (x < 1 || x >= (int)g_W - 1) continue;
-            d2 = (uint16_t)((x - cx) * (x - cx) + (y - cy) * (y - cy));
-            if (d2 > out2 || (d2 > in2 && (rnd() & 1))) continue;
-            t = TILE(x, y);
+            /* (uint16_t: wraps past radius 181, as it always has) */
+            if ((uint16_t)d2 > out2 || ((uint16_t)d2 > in2 && (rnd() & 1))) continue;
             b = g_map[t];
             if (!IS_LAND(b)) continue;
             o = b & T_OWNER;
             if (o) {
                 player_t *v = PL(o);
                 uint32_t tr = v->troops;
-                /* (24-bit division when it fits: the 32-bit one is a slow call) */
-                sub_troops(o, FITS24(tr) ? (uint24_t)tr / (uint24_t)(v->tiles + 1u) : tr / (v->tiles + 1u));
+                /* the tile's share, never more than all (24-bit division when
+                 * it fits: the 32-bit one is a slow call) */
+                v->troops = tr - (FITS24(tr) ? (uint24_t)tr / (uint24_t)(v->tiles + 1u) : tr / (v->tiles + 1u));
                 if (o != by) rel_add(o, by, -5);
             }
             relinquish(t);

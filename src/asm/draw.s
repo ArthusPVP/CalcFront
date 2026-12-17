@@ -360,10 +360,12 @@ _paint_rect:
 	ld	de, (dr_oc)
 	ld	a, (dr_cnt)
 	ld	b, a
-	jr	.Lrailsb
+	jp	.Lrailsb
 
 ; colours of B tiles (1..255) from IX = map pointer into DE: ocean, terrain
 ; (+3 for fallout) or owner (+32 on borders: a land neighbour of another owner)
+; A neighbour with the tile's owner bits (land or water) is never a border:
+; that common case is tested first, the land test only when they differ.
 .Lcolsb:
 	push	bc
 	call	.LldW
@@ -377,45 +379,57 @@ _paint_rect:
 	pop	bc
 .Lc_tile:
 	ld	a, (ix + 0)
-	ld	c, a
+	ld	c, a			; C = the tile
 	tst	a, 0x60
 	jr	z, .Lc_water
 	and	a, 0x1F
 	jr	z, .Lc_neutral
-	ld	c, a			; owner
+	ld	a, (ix + 1)
+	xor	a, c
+	and	a, 0x1F
+	jr	nz, .Lc_d1
+.Lc_n1:
+	ld	a, (ix - 1)
+	xor	a, c
+	and	a, 0x1F
+	jr	nz, .Lc_d2
+.Lc_n2:
+	ld	a, (iy + 0)
+	xor	a, c
+	and	a, 0x1F
+	jr	nz, .Lc_d3
+.Lc_n3:
+	ld	a, (hl)
+	xor	a, c
+	and	a, 0x1F
+	jr	nz, .Lc_d4
+.Lc_own:
+	ld	a, c			; owner
+	and	a, 0x1F
+	add	a, C_FILL
+	jr	.Lc_store
+.Lc_d1:					; another owner: a border if it is land
 	ld	a, (ix + 1)
 	tst	a, 0x60
 	jr	z, .Lc_n1
-	and	a, 0x1F
-	cp	a, c
-	jr	nz, .Lc_border
-.Lc_n1:
+	jr	.Lc_border
+.Lc_d2:
 	ld	a, (ix - 1)
 	tst	a, 0x60
 	jr	z, .Lc_n2
-	and	a, 0x1F
-	cp	a, c
-	jr	nz, .Lc_border
-.Lc_n2:
+	jr	.Lc_border
+.Lc_d3:
 	ld	a, (iy + 0)
 	tst	a, 0x60
 	jr	z, .Lc_n3
-	and	a, 0x1F
-	cp	a, c
-	jr	nz, .Lc_border
-.Lc_n3:
+	jr	.Lc_border
+.Lc_d4:
 	ld	a, (hl)
 	tst	a, 0x60
 	jr	z, .Lc_own
-	and	a, 0x1F
-	cp	a, c
-	jr	nz, .Lc_border
-.Lc_own:
-	ld	a, c
-	add	a, C_FILL
-	jr	.Lc_store
 .Lc_border:
 	ld	a, c
+	and	a, 0x1F
 	add	a, C_BORDER
 	jr	.Lc_store
 .Lc_water:

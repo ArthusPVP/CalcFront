@@ -74,46 +74,33 @@ _fx_log2:
 _fx_exp2:
 	ld	iy, 0
 	add	iy, sp
-	ld	a, (iy + 4)		; integer part
-	bit	7, a
-	jr	nz, .Lexp_zero		; l < 0
 	ld	de, 0
 	ld	e, (iy + 3)		; fraction: index of the Q15 mantissa
 	ld	hl, _fx_exptab
 	add	hl, de
 	add	hl, de
-	ld	c, (hl)
+	ld	e, (hl)
 	inc	hl
-	ld	b, (hl)			; BC = mantissa, 2^15 .. 2^16 - 1
-	cp	a, 15
+	ld	d, (hl)			; DE = mantissa, 2^15 .. 2^16 - 1 (upper byte 0)
+	ex	de, hl
+	ld	e, 0			; E:HL = mantissa
+	ld	a, (iy + 4)		; integer part
+	bit	7, a
+	jr	nz, .Lexp_zero		; l < 0
+	sub	a, 15
 	jr	nc, .Lexp_big
-	neg				; shift right by 15 - integer part
-	add	a, 15
-.Lexp_right:
-	srl	b
-	rr	c
-	dec	a
+.Lexp_right:				; shift right by 15 - integer part
+	srl	h
+	rr	l
+	inc	a
 	jr	nz, .Lexp_right
-	or	a, a
-	sbc	hl, hl
-	ld	h, b
-	ld	l, c
-	ld	e, 0
 	ret
 .Lexp_big:
-	cp	a, 31
-	jr	nc, .Lexp_max
-	sub	a, 15			; shift left by integer part - 15
-	ld	d, a
-	or	a, a
-	sbc	hl, hl
-	ld	h, b
-	ld	l, c
-	ld	e, 0
-	ld	a, d
+	cp	a, 16
+	jr	nc, .Lexp_max		; integer part above 30
 	or	a, a
 	ret	z
-.Lexp_left:
+.Lexp_left:				; shift left by integer part - 15
 	add	hl, hl			; 24-bit, carry into E
 	rl	e
 	dec	a
@@ -122,12 +109,11 @@ _fx_exp2:
 .Lexp_max:
 	scf
 	sbc	hl, hl			; HL = all ones
-	ld	e, 255
+	ld	e, l
 	ret
 .Lexp_zero:
 	or	a, a
-	sbc	hl, hl
-	ld	e, 0
+	sbc	hl, hl			; E is 0 already
 	ret
 .Lfunc_end_exp2:
 	.size	_fx_exp2, .Lfunc_end_exp2-_fx_exp2
@@ -139,18 +125,12 @@ _fx_pow:
 	ld	iy, 0
 	add	iy, sp
 	ld	hl, (iy + 3)
-	ld	de, 0
 	ld	e, (iy + 6)
 	ld	a, e
-	or	a, a
-	jr	nz, .Lpow_go
-	or	a, a
-	sbc	hl, de			; DE = 0: Z if the low 24 bits are 0 too
-	jr	nz, .Lpow_go2
-	ret				; x = 0: E:HL = 0
-.Lpow_go2:
-	add	hl, de			; restore x (DE = 0)
-.Lpow_go:
+	or	a, (iy + 3)
+	or	a, (iy + 4)
+	or	a, (iy + 5)
+	ret	z			; x = 0: E:HL = 0
 	push	de			; x for fx_log2: high byte
 	push	hl			; low 24 bits
 	call	_fx_log2

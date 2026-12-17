@@ -18,9 +18,7 @@ L_QHC	= -3			; queue head: cell
 L_QTC	= -6			; queue tail: cell
 L_QHP	= -9			; queue head: pool
 L_QTP	= -12			; queue tail: pool
-L_ST	= -15			; states
 L_CW	= -18			; cW
-L_NCW	= -21			; -cW
 L_C	= -24			; cell dequeued
 L_NC	= -27			; its neighbour
 L_P	= -28			; pool dequeued
@@ -28,12 +26,16 @@ L_K	= -29			; map_cSplit[c]
 L_D	= -30			; its distance
 L_ND	= -31			; the neighbours'
 L_SIDES	= -32			; sides still to look at
-L_A	= -33			; side
 L_KN	= -34			; map_cSplit[nc] - 1
 L_POOLS	= -35			; pools of nc reached
 L_STOP	= -36
 L_COMP4	= -37
-FRAME	= 37
+L_STEP	= -57			; 4 sides x 5 bytes: cell step, the side back, its bit
+FRAME	= 57
+S_STEP	= 0
+S_BACK	= 3
+S_BIT	= 4
+SSIZE	= 5
 
 	.section	.text._bfs_loop,"ax",@progbits
 	.globl	_bfs_loop
@@ -64,17 +66,21 @@ _bfs_loop:
 	add	a, a
 	add	a, a
 	ld	(ix + L_COMP4), a
+	ld	hl, .Lsteps		; the sides: copy the table, fill in -+cW
+	lea	de, ix + L_STEP
+	ld	bc, 4 * SSIZE
+	ldir
 	or	a, a
 	sbc	hl, hl
-	ld	(ix + L_ST), hl
 	ld	a, (_map_cW)
 	ld	l, a
 	ld	(ix + L_CW), hl
+	ld	(ix + L_STEP + 2 * SSIZE + S_STEP), hl
 	ex	de, hl
 	or	a, a
 	sbc	hl, hl
 	sbc	hl, de
-	ld	(ix + L_NCW), hl
+	ld	(ix + L_STEP + 3 * SSIZE + S_STEP), hl
 
 .Lb_loop:				; dequeue (c, p)
 	ld	hl, (ix + L_QHP)
@@ -95,9 +101,6 @@ _bfs_loop:
 	inc	hl
 	ld	(ix + L_QHC), hl
 	ld	(ix + L_C), de
-	ld	hl, (ix + L_ST)
-	inc	hl
-	ld	(ix + L_ST), hl
 	ld	hl, _map_cSplit
 	add	hl, de
 	ld	a, (hl)
@@ -207,7 +210,7 @@ _bfs_loop:
 .Lb_c4:
 	ld	(ix + L_SIDES), c
 .Lb_sides:
-	ld	(ix + L_A), 0
+	lea	iy, ix + L_STEP		; IY = side a's entry
 .Lb_side:
 	ld	a, (ix + L_SIDES)
 	or	a, a
@@ -216,22 +219,11 @@ _bfs_loop:
 	ld	(ix + L_SIDES), a
 	jr	c, .Lb_do
 .Lb_next:
-	inc	(ix + L_A)
+	lea	iy, iy + SSIZE
 	jr	.Lb_side
 
 .Lb_do:					; nc = c + step[a], 16 bits
-	ld	a, (ix + L_A)
-	ld	de, 1
-	or	a, a
-	jr	z, .Lb_st
-	ld	de, -1
-	dec	a
-	jr	z, .Lb_st
-	ld	de, (ix + L_CW)
-	dec	a
-	jr	z, .Lb_st
-	ld	de, (ix + L_NCW)
-.Lb_st:
+	ld	de, (iy + S_STEP)
 	ld	hl, (ix + L_C)
 	add	hl, de
 	ld	de, 0
@@ -252,8 +244,7 @@ _bfs_loop:
 	ld	(hl), a
 	ld	hl, _map_cPar
 	add	hl, de
-	ld	a, (ix + L_A)
-	xor	a, 1
+	ld	a, (iy + S_BACK)
 	ld	(hl), a
 	xor	a, a
 	call	.Lb_enq
@@ -265,16 +256,7 @@ _bfs_loop:
 	ld	a, (ix + L_K)
 	or	a, a
 	jr	nz, .Lb_bp
-	ld	a, (ix + L_A)		; we are one pool: nc's pools crossing back
-	xor	a, 1
-	ld	b, a
-	inc	b
-	xor	a, a
-	scf
-.Lb_bit:
-	rla
-	djnz	.Lb_bit
-	ld	c, a			; C = side bit of a ^ 1
+	ld	c, (iy + S_BIT)		; we are one pool: nc's pools crossing back
 	or	a, a
 	sbc	hl, hl
 	ld	l, (ix + L_KN)
@@ -309,9 +291,12 @@ _bfs_loop:
 	ld	a, b
 	jr	.Lb_pools
 .Lb_bp:					; split on both sides: border_pools()
+	push	iy
 	ld	hl, (ix + L_NC)
 	push	hl
-	ld	l, (ix + L_A)
+	ld	a, (iy + S_BACK)	; a
+	xor	a, 1
+	ld	l, a
 	push	hl
 	ld	l, (ix + L_P)
 	push	hl
@@ -322,6 +307,7 @@ _bfs_loop:
 	pop	hl
 	pop	hl
 	pop	hl
+	pop	iy
 .Lb_pools:				; queue the pools reached for the first time
 	ld	(ix + L_POOLS), a
 	or	a, a
@@ -336,9 +322,7 @@ _bfs_loop:
 	add	hl, hl
 	ld	de, _map_splitDist
 	add	hl, de			; HL = splitDist[kn - 1] + np
-	ld	a, (ix + L_A)
-	xor	a, 1
-	ld	d, a			; D = (a ^ 1) << 2 np
+	ld	d, (iy + S_BACK)	; D = (a ^ 1) << 2 np
 	ld	e, 0FCh			; E = ~(3 << 2 np)
 	ld	b, 0			; B = np
 .Lb_np:
@@ -394,11 +378,27 @@ _bfs_loop:
 	ld	(ix + L_QTP), hl
 	ret
 
-.Lb_end:
-	ld	hl, (ix + L_ST)
+.Lb_end:				; states: the pools dequeued
+	ld	hl, (ix + L_QHP)
+	ld	de, (_g_mem)
+	or	a, a
+	sbc	hl, de
+	ld	de, M_HK
+	sbc	hl, de
 	ld	sp, ix
 	pop	ix
 	ret
+; the 4 sides in g_dirofs order: cell step (down and up filled in at run
+; time), the side back from the neighbour (a ^ 1) and its bit
+.Lsteps:
+	.d24	1
+	.byte	1, 2			; right
+	.d24	-1
+	.byte	0, 1			; left
+	.d24	0
+	.byte	3, 8			; down
+	.d24	0
+	.byte	2, 4			; up
 .Lfunc_end:
 	.size	_bfs_loop, .Lfunc_end-_bfs_loop
 

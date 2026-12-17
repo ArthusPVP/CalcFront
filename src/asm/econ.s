@@ -394,6 +394,23 @@ _econ_mulq8:
 .Lfunc_end_mulq8:
 	.size	_econ_mulq8, .Lfunc_end_mulq8-_econ_mulq8
 
+;  player_t *PL(uint8_t p): &g_pl[p], players being 256 bytes (game.c has the
+;  C version for CF_NOASM: clang compiles it to an __ishl shift loop)
+	.section	.text._PL,"ax",@progbits
+	.globl	_PL
+	.type	_PL,@function
+_PL:
+	ld	hl, 3
+	add	hl, sp
+	ld	a, (hl)			; p
+	ld	de, 0
+	ld	d, a			; p * 256
+	ld	hl, _g_pl
+	add	hl, de
+	ret
+.Lfunc_end_pl:
+	.size	_PL, .Lfunc_end_pl-_PL
+
 ;  void econ_fade(int8_t *r): r[0..30] one point toward 0 (the relations to
 ;  players 1..31, every 16 ticks)
 	.section	.text._econ_fade,"ax",@progbits
@@ -565,6 +582,7 @@ exp2_24:
 	ret
 
 	.extern	_g_cfg
+	.extern	_g_pl
 	.extern	_g_S
 	.extern	_growLo
 	.extern	_fx_logtab

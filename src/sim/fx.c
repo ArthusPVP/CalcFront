@@ -41,44 +41,35 @@ void fx_tables_c(void)
     } while (++i);
 }
 
-/* Bob Jenkins' small fast 8-bit generator: only byte operations */
-static uint8_t ra = 0xF1, rb = 0x37, rc = 0x91, rd = 0x5C;
+/* Bob Jenkins' small fast 8-bit generator: only byte operations. Its state
+ * is one struct so that rnd_get / rnd_set copy it whole (in this order). */
+static struct {
+    uint8_t a, b, c, d;
+} r = {0xF1, 0x37, 0x91, 0x5C};
 
 FORCE_INLINE uint8_t rnd8(void)
 {
-    uint8_t e = (uint8_t)(ra - (uint8_t)((rb << 1) | (rb >> 7)));
-    ra = (uint8_t)(rb ^ (uint8_t)((rc << 4) | (rc >> 4)));
-    rb = (uint8_t)(rc + rd);
-    rc = (uint8_t)(rd + e);
-    rd = (uint8_t)(e + ra);
-    return rd;
+    uint8_t e = (uint8_t)(r.a - (uint8_t)((r.b << 1) | (r.b >> 7)));
+    r.a = (uint8_t)(r.b ^ (uint8_t)((r.c << 4) | (r.c >> 4)));
+    r.b = (uint8_t)(r.c + r.d);
+    r.c = (uint8_t)(r.d + e);
+    r.d = (uint8_t)(e + r.a);
+    return r.d;
 }
 
 void rnd_seed(uint32_t s)
 {
     uint8_t i;
-    ra = 0xF1;
-    rb = (uint8_t)s;
-    rc = (uint8_t)(s >> 8);
-    rd = (uint8_t)(s >> 16) ^ (uint8_t)(s >> 24);
+    r.a = 0xF1;
+    r.b = (uint8_t)s;
+    r.c = (uint8_t)(s >> 8);
+    r.d = (uint8_t)(s >> 16) ^ (uint8_t)(s >> 24);
     for (i = 0; i < 32; i++) rnd8();
 }
 
-void rnd_get(uint8_t *s)
-{
-    s[0] = ra;
-    s[1] = rb;
-    s[2] = rc;
-    s[3] = rd;
-}
+void rnd_get(uint8_t *s) { memcpy(s, &r, sizeof r); }
 
-void rnd_set(const uint8_t *s)
-{
-    ra = s[0];
-    rb = s[1];
-    rc = s[2];
-    rd = s[3];
-}
+void rnd_set(const uint8_t *s) { memcpy(&r, s, sizeof r); }
 
 /* two calls, in a fixed order: inside one expression the compiler may make
  * them in either order, and the PC and the calculator would then differ */
@@ -171,19 +162,17 @@ uint32_t fx_pow(uint32_t x, uint8_t p8) { return fx_pow_c(x, p8); }
 uint32_t mulq8(uint32_t x, uint16_t k) { return (x * k) >> 8; }
 uint32_t mulq4(uint32_t x, uint16_t k) { return (x * k) >> 4; }
 
+/* floor(sqrt(v)), one bit of the result at a time from the top (not on a
+ * hot path: a few 32-bit multiplications cost less code than 32-bit shifts) */
 uint16_t isqrt32(uint32_t v)
 {
-    uint32_t r = 0, b = 1UL << 30;
-    while (b > v) b >>= 2;
-    while (b) {
-        if (v >= r + b) {
-            v -= r + b;
-            r = (r >> 1) + b;
-        } else
-            r >>= 1;
-        b >>= 2;
-    }
-    return (uint16_t)r;
+    uint16_t root = 0, bit = 0x8000;
+    do {
+        uint16_t t = root + bit; /* root has no bit this low yet */
+        if ((uint32_t)t * t <= v) root = t;
+        bit >>= 1;
+    } while (bit);
+    return root;
 }
 
 /* dx, dy between two tiles: one row lookup per tile (tx() alone does one) */
@@ -194,10 +183,11 @@ FORCE_INLINE void delta(tile_t a, tile_t b, int *dx, int *dy)
     *dy = ya - yb;
 }
 
+/* not on a hot path (a nuke's silo): tx() and ty() calls instead of the
+ * inlined row lookups of delta() */
 uint16_t tdist(tile_t a, tile_t b)
 {
-    int dx, dy;
-    delta(a, b, &dx, &dy);
+    int dx = (int)tx(a) - (int)tx(b), dy = (int)ty(a) - (int)ty(b);
     return isqrt32((uint32_t)((int32_t)dx * dx + (int32_t)dy * dy));
 }
 

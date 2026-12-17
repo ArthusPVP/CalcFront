@@ -54,8 +54,12 @@ map_nation_t g_nat[MAX_MAP_NATIONS];
 #define H_VARS 22
 #define VAR_LEN 10
 #define NAT_LEN (4 + NATION_NAME_LEN)
+_Static_assert(offsetof(map_info_t, off) == offsetof(map_info_t, w) + VAR_LEN - 2, "map_info_t");
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+
+/* fraction f / 65536 of n */
+static uint16_t frac16(uint16_t f, uint16_t n) { return (uint16_t)(((uint32_t)f * n) >> 16); }
 
 static const uint8_t *open_checked(uint8_t idx, uint16_t *size)
 {
@@ -89,8 +93,10 @@ static void set_geometry(uint16_t w, uint16_t h)
 
 bool map_load_info(uint8_t idx, uint8_t var)
 {
-    uint16_t size, i;
-    const uint8_t *d = open_checked(idx, &size), *v, *n;
+    uint16_t size;
+    uint8_t i;
+    const uint8_t *d = open_checked(idx, &size), *n;
+    map_nation_t *nt;
     if (!d) return false;
     memcpy(g_mi.name, d + H_NAME, MAP_NAME_LEN);
     g_mi.name[MAP_NAME_LEN - 1] = 0;
@@ -98,20 +104,16 @@ bool map_load_info(uint8_t idx, uint8_t var)
     g_mi.nvar = d[H_NVAR];
     if (var >= g_mi.nvar) var = (uint8_t)(g_mi.nvar - 1);
     g_mi.var = var;
-    v = d + H_VARS + var * VAR_LEN;
-    g_mi.w = rd16(v);
-    g_mi.h = rd16(v + 2);
-    g_mi.land = rd16(v + 4);
-    g_mi.scale16 = rd16(v + 6);
-    g_mi.off = rd16(v + 8);
+    /* the variant: w, h, land, scale16, off, 16-bit little endian as in g_mi */
+    memcpy(&g_mi.w, d + H_VARS + var * VAR_LEN, VAR_LEN);
     n = d + H_VARS + g_mi.nvar * VAR_LEN;
     g_mi.nnations = n[0] > MAX_MAP_NATIONS ? MAX_MAP_NATIONS : n[0];
     n++;
-    for (i = 0; i < g_mi.nnations; i++, n += NAT_LEN) {
-        g_nat[i].x = (uint16_t)(((uint32_t)rd16(n) * g_mi.w) >> 16);
-        g_nat[i].y = (uint16_t)(((uint32_t)rd16(n + 2) * g_mi.h) >> 16);
-        memcpy(g_nat[i].name, n + 4, NATION_NAME_LEN);
-        g_nat[i].name[NATION_NAME_LEN - 1] = 0;
+    for (i = 0, nt = g_nat; i < g_mi.nnations; i++, nt++, n += NAT_LEN) {
+        nt->x = frac16(rd16(n), g_mi.w);
+        nt->y = frac16(rd16(n + 2), g_mi.h);
+        memcpy(nt->name, n + 4, NATION_NAME_LEN);
+        nt->name[NATION_NAME_LEN - 1] = 0;
     }
     set_geometry(g_mi.w, g_mi.h);
     return true;
@@ -153,14 +155,25 @@ bool map_load_tiles(uint8_t idx, uint8_t var)
     return true;
 }
 
-bool has_struct(tile_t t) { return bitget(g_stbits, t) != 0; }
+/* byte of g_stbits holding tile t's bit (as bitget() finds it), that bit in *mask */
+static uint8_t *st_byte(tile_t t, uint8_t *mask)
+{
+    u16b_t u;
+    u.v = t;
+    *mask = g_bitMask[u.b[0]];
+    return g_stbits + g_bitHi[u.b[1]] + g_bitLo[u.b[0]];
+}
+
+bool has_struct(tile_t t)
+{
+    uint8_t mask;
+    return (*st_byte(t, &mask) & mask) != 0;
+}
 
 void st_set(tile_t t, bool on)
 {
-    if (on)
-        bitset(g_stbits, t);
-    else
-        bitclr(g_stbits, t);
+    uint8_t mask, *b = st_byte(t, &mask);
+    *b = on ? *b | mask : *b & (uint8_t)~mask;
 }
 
 /* coast[p][c]: pairs (land tile of p, water tile of body c next to it), kept
@@ -415,14 +428,15 @@ uint16_t line_len(tile_t a, tile_t b)
 
 /* k-th of n steps from a to b, rounded. |dx| * k * 2 stays far below 2^23
  * (map sides <= 512, n <= a few hundred), so 24-bit ints suffice. */
+/* a + d * k / n, rounded half away from zero */
+static int step_round(int a, int d, int k, int n) { return a + (d * k * 2 + (d >= 0 ? n : -n)) / (2 * n); }
+
 tile_t line_point(tile_t a, tile_t b, uint16_t k, uint16_t n)
 {
     int ay = ty(a), by = ty(b), ax = (int)(a - g_rowStart[ay]);
-    int dx = (int)(b - g_rowStart[by]) - ax, dy = by - ay, x, y, nn = (int)n;
     if (!n) return a;
-    x = ax + (dx * (int)k * 2 + (dx >= 0 ? nn : -nn)) / (2 * nn);
-    y = ay + (dy * (int)k * 2 + (dy >= 0 ? nn : -nn)) / (2 * nn);
-    return TILE((uint16_t)x, (uint16_t)y);
+    return TILE((uint16_t)step_round(ax, (int)(b - g_rowStart[by]) - ax, (int)k, (int)n),
+                (uint16_t)step_round(ay, by - ay, (int)k, (int)n));
 }
 
 /* ------------------------------------------------------------ pathing --- */
@@ -743,8 +757,9 @@ static void node_set(uint16_t c, uint8_t pool, uint8_t d, uint8_t side)
     }
 }
 
-/* v >> 3 for v < 2048, from the bitmap tables (no shift loops) */
-FORCE_INLINE uint8_t div8(uint16_t v)
+/* v >> 3 for v < 2048, from the bitmap tables (no shift loops; a call:
+ * inlined, its byte splitting costs 60 bytes a use) */
+static uint8_t div8(uint16_t v)
 {
     u16b_t u;
     u.v = v;
@@ -752,6 +767,14 @@ FORCE_INLINE uint8_t div8(uint16_t v)
 }
 
 FORCE_INLINE uint16_t cell_of(uint16_t x, uint16_t y) { return cRow[div8(y)] + div8(x); }
+
+/* cell of tile t, and in *pool the pool of that cell it is in */
+static uint16_t tile_cell(tile_t t, uint8_t *pool)
+{
+    uint16_t y = ty(t), x = (uint16_t)(t - g_rowStart[y]), c = cell_of(x, y);
+    *pool = pool_at(c, (uint8_t)x & 7, (uint8_t)y & 7);
+    return c;
+}
 
 /* pools of cell nc (bit per pool) touching pool p of cell c across side a */
 #define border_pools map_border_pools
@@ -876,12 +899,10 @@ uint16_t bfs_loop_c(uint16_t sc, uint8_t sPool, uint8_t comp);
 /* number the cells from the goal outward, until a few layers past the start */
 static void coarse_bfs(tile_t from, tile_t to, uint8_t comp)
 {
-    uint16_t gy = ty(to), gx = (uint16_t)(to - g_rowStart[gy]), states;
-    uint16_t sy = ty(from), sx = (uint16_t)(from - g_rowStart[sy]), sc = cell_of(sx, sy);
-    uint8_t sPool = pool_at(sc, (uint8_t)sx & 7, (uint8_t)sy & 7);
+    uint8_t sPool;
+    uint16_t sc = tile_cell(from, &sPool), states;
     bfsGoal = NO_TILE;
-    cGoal = cell_of(gx, gy);
-    gPool = pool_at(cGoal, (uint8_t)gx & 7, (uint8_t)gy & 7);
+    cGoal = tile_cell(to, &gPool);
     memset(cDist, 255, cN);
     memset(splitDist, 255, (size_t)nSplit * 4);
     node_set(cGoal, gPool, 0, 0);
@@ -1109,16 +1130,16 @@ static bool search(tile_t from, tile_t to, uint8_t slot, uint16_t budget)
     if (from == to) return true;
 
     map_srch.to = to;
-    map_srch.gy = ty(to);
-    map_srch.gx = (uint16_t)(to - g_rowStart[map_srch.gy]);
+    map_srch.gy = y = ty(to);
+    map_srch.gx = (uint16_t)(to - g_rowStart[y]);
     map_srch.comp = g_map[from] & T_COMP;
     map_srch.guided = cUse;
     map_srch.budget = budget;
-    vn = 0;
+    vn = 1;
     farX0 = farY0 = 0xFFFF;
     farX1 = farY1 = 0;
     g_map[from] |= W_VIS;
-    vlist[vn++] = from;
+    vlist[0] = from;
     h[0].k = 0;
     h[0].t = from;
     hn = 1;
@@ -1185,6 +1206,13 @@ static uint8_t sea_cells(uint16_t x, uint16_t y)
     return k ? splitDist[k - 1][pool_at(c, (uint8_t)x & 7, (uint8_t)y & 7)] : cDist[c];
 }
 
+/* the same for sea tile t */
+static uint8_t sea_cells_at(tile_t t)
+{
+    uint16_t y = ty(t);
+    return sea_cells((uint16_t)(t - g_rowStart[y]), y);
+}
+
 tile_t own_shore_by_sea(uint8_t p, tile_t from, tile_t *water)
 {
     static const int8_t ddx[4] = {1, -1, 0, 0}, ddy[4] = {0, 0, 1, -1};
@@ -1203,8 +1231,7 @@ tile_t own_shore_by_sea(uint8_t p, tile_t from, tile_t *water)
     searchTick = g_tick;
     {
         /* where that search stopped: 3 layers past the start's */
-        uint16_t sy = ty(*water);
-        uint8_t d = d0 = sea_cells((uint16_t)(*water - g_rowStart[sy]), sy);
+        uint8_t d = d0 = sea_cells_at(*water);
         bfsGoal = from;
         bfsStop = d == 255 ? 255 : d > 250 ? 253 : (uint8_t)(d + 3);
     }
@@ -1212,15 +1239,17 @@ tile_t own_shore_by_sea(uint8_t p, tile_t from, tile_t *water)
     fx = (uint16_t)(from - g_rowStart[fy]);
     gcx = div8(fx);
     gcy = div8(fy);
-    /* the winner's sea is at most d0 cells away (near's), and a step of the
-     * numbering goes to a side cell: only rows and columns of cells within
-     * d0 of the goal's cell (a sea tile is one row or column off its coast) */
+    /* the winner's sea is at most d0 cells away (near's), then at most bestD
+     * (the best so far), and a step of the numbering goes to a side cell: only
+     * rows and columns of cells within that of the goal's cell (a sea tile is
+     * one row or column off its coast) */
     for (y = pl->miny; y <= pl->maxy; y++) {
         const uint8_t *row, *q, *qe;
         uint8_t cy = div8(y), r = cy > gcy ? cy - gcy - !(y & 7) : gcy - cy - ((y & 7) == 7);
+        uint8_t lim = bestD < d0 ? bestD : d0;
         if (cy == gcy) r = 0;
-        if (r > d0) continue;
-        r = d0 - r;
+        if (r > lim) continue;
+        r = lim - r;
         x0 = gcx > r ? (gcx - r) * CS - 1 : 0;
         x1 = (gcx + r) * CS + CS;
         if (x0 < (int)pl->minx) x0 = pl->minx;
@@ -1280,11 +1309,11 @@ static uint16_t cut_layers(uint8_t *d, uint16_t n, uint8_t s)
  * 50 ms on the calculator). Returns false when it does not apply. */
 static bool guide_reuse(tile_t from, tile_t to)
 {
-    uint16_t y = ty(from), a, b;
+    uint16_t a, b;
     uint8_t s;
     if (to != bfsGoal) return false;
     bfsGoal = NO_TILE;
-    s = sea_cells((uint16_t)(from - g_rowStart[y]), y);
+    s = sea_cells_at(from);
     if (s > 250 || s + 3 > bfsStop) return false;
     s += 3;
     a = cut_layers(cDist, cN, s);

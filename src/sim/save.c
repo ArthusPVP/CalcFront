@@ -33,26 +33,47 @@ typedef struct {
 static uint8_t blk[BLK + 1]; /* blk[0] = length of the block */
 static uint8_t bn, bpos;
 
-static bool put(uint8_t b)
+/* false from the first failed write or read on: the rest is skipped and the
+ * save or load fails, so most steps need no check of their own */
+static bool ok;
+
+/* write n bytes unless an earlier write failed */
+static void out(const void *p, uint16_t n)
 {
-    blk[1 + bn++] = b;
-    if (bn < BLK) return true;
-    blk[0] = BLK;
-    bn = 0;
-    return plat_save_write(blk, BLK + 1);
+    if (ok) ok = plat_save_write(p, n);
 }
 
-static bool put_run(uint8_t v, uint16_t n)
+/* read n bytes unless an earlier read failed; false once a read failed */
+static bool in(void *p, uint16_t n)
+{
+    if (ok) ok = plat_save_read(p, n);
+    return ok;
+}
+
+/* write the block filled so far; with nothing in it, the [0] that ends the
+ * tile stream */
+static void put_block(void)
+{
+    blk[0] = bn;
+    out(blk, (uint16_t)(bn + 1));
+    bn = 0;
+}
+
+static void put(uint8_t b)
+{
+    blk[1 + bn++] = b;
+    if (bn == BLK) put_block();
+}
+
+/* n tiles of value v (none for n = 0) */
+static void put_run(uint8_t v, uint16_t n)
 {
     while (n) {
         uint8_t k = n > RUN_MAX ? RUN_MAX : (uint8_t)n;
-        if (k == 1) {
-            if (!put(v)) return false;
-        } else if (!put((uint8_t)(0x40 + k - 2)) || !put(v))
-            return false;
+        if (k > 1) put((uint8_t)(0x40 + k - 2));
+        put(v);
         n -= k;
     }
-    return true;
 }
 
 static uint8_t tile_val(uint8_t b) { return (uint8_t)((b & T_OWNER) | ((b & T_FALL) ? 0x20 : 0)); }
@@ -80,46 +101,46 @@ bool game_save(void)
     for (i = 0; i < MAX_ATTACKS; i++) c.nAtk += g_at[i].active ? 1 : 0;
     rnd_get(c.rng);
     magic[3] = (char)('1' + g_cfg.teams);
-    if (!plat_save_write(magic, 4) || !plat_save_write(&c, sizeof c)) return false;
-    for (i = 1; i <= g_nplayers; i++)
-        if (!plat_save_write(PL(i), PLAYER_BYTES)) return false;
+    ok = true;
+    out(magic, 4);
+    out(&c, sizeof c);
+    for (i = 1; i <= g_nplayers; i++) out(PL(i), PLAYER_BYTES);
     for (i = 0; i < MAX_ATTACKS; i++) {
         const attack_t *a = &g_at[i];
-        if (a->active && (!plat_save_write(&i, 1) || !plat_save_write(a, ATK_LEN) ||
-                          /* a boat's attack keeps its own front */
-                          (a->active == 2 && !plat_save_write(a->ring, sizeof a->ring))))
-            return false;
+        if (!a->active) continue;
+        out(&i, 1);
+        out(a, ATK_LEN);
+        if (a->active == 2) out(a->ring, sizeof a->ring); /* a boat's attack keeps its own front */
     }
-    for (i = 0; i < g_unHi; i++)
-        if (!plat_save_write(&g_un[i], UNIT_BYTES)) return false;
+    for (i = 0; i < g_unHi; i++) out(&g_un[i], UNIT_BYTES);
 
     bn = 0;
     for (t = 0; t < total; t++) {
         uint8_t b = g_map[t], w;
         if (!IS_LAND(b)) continue;
         w = tile_val(b);
-        if (w == v) {
-            n++;
-            continue;
+        if (w != v) { /* the run of v ends */
+            put_run(v, n);
+            v = w;
+            n = 0;
         }
-        if (n && !put_run(v, n)) return false;
-        v = w;
-        n = 1;
+        n++;
     }
-    if (n && !put_run(v, n)) return false;
-    if (bn) {
-        blk[0] = bn;
-        if (!plat_save_write(blk, (uint16_t)(bn + 1))) return false;
-    }
-    blk[0] = 0;
-    return plat_save_write(blk, 1) && plat_save_write(magic, 4);
+    put_run(v, n);
+    if (bn) put_block();
+    put_block(); /* the empty block: end of the tiles */
+    out(magic, 4);
+    return ok;
 }
 
-/* next byte of the tile stream, -1 at the end or on a read error */
-static int16_t get(void)
+/* next byte of the tile stream; reading past its end or a read error
+ * clears ok */
+static uint8_t get(void)
 {
     if (bpos == bn) {
-        if (!plat_save_read(blk, 1) || !blk[0] || !plat_save_read(blk + 1, blk[0])) return -1;
+        in(blk, 1);
+        if (!blk[0]) ok = false; /* the [0] that ends the stream: too few tiles */
+        in(blk + 1, blk[0]);
         bn = blk[0];
         bpos = 0;
     }
@@ -132,10 +153,10 @@ bool game_load(uint8_t mapIdx)
     char m[4];
     uint8_t i;
     uint16_t t, run = 0, total;
-    int16_t v = 0;
+    uint8_t v = 0;
 
-    if (!plat_save_read(m, 4) || memcmp(m, magic, 3) || (uint8_t)(m[3] - '1') >= MAXP / 2 ||
-        !plat_save_read(&c, sizeof c))
+    ok = true;
+    if (!in(m, 4) || memcmp(m, magic, 3) || (uint8_t)(m[3] - '1') >= MAXP / 2 || !in(&c, sizeof c))
         return false;
     magic[3] = m[3];
     if (!c.nplayers || c.nplayers >= MAXP || c.unHi > MAX_UNITS || c.nAtk > MAX_ATTACKS) return false;
@@ -157,17 +178,17 @@ bool game_load(uint8_t mapIdx)
 
     memset(g_pl, 0, sizeof g_pl);
     for (i = 1; i <= g_nplayers; i++)
-        if (!plat_save_read(PL(i), PLAYER_BYTES)) return false;
+        if (!in(PL(i), PLAYER_BYTES)) return false;
     teams_init(false); /* the alliances were saved */
     memset(g_at, 0, sizeof g_at);
     for (i = 0; i < c.nAtk; i++) {
         uint8_t k;
         attack_t *a;
-        if (!plat_save_read(&k, 1) || k >= MAX_ATTACKS) return false;
+        if (!in(&k, 1) || k >= MAX_ATTACKS) return false;
         a = &g_at[k];
-        if (!plat_save_read(a, ATK_LEN)) return false;
+        if (!in(a, ATK_LEN)) return false;
         if (a->active == 2) { /* a boat's attack: its own front was saved */
-            if (!plat_save_read(a->ring, sizeof a->ring)) return false;
+            in(a->ring, sizeof a->ring);
             continue;
         }
         a->head = a->count = 0; /* rescan the front on the next tick */
@@ -177,7 +198,7 @@ bool game_load(uint8_t mapIdx)
     g_unHi = c.unHi;
     for (i = 0; i < g_unHi; i++) {
         unit_t *u = &g_un[i];
-        if (!plat_save_read(u, UNIT_BYTES)) return false;
+        if (!in(u, UNIT_BYTES)) return false;
         if (u->type >= U_TYPES || u->owner > g_nplayers) return false;
         u->path = 0xFF; /* routes are searched again */
         if (IS_SHIP(u->type)) u->timer2 = 0;
@@ -191,21 +212,18 @@ bool game_load(uint8_t mapIdx)
         if (!IS_LAND(b)) continue;
         if (!run) {
             v = get();
-            if (v < 0) return false;
             run = 1;
             if (v >= 0x40) {
                 run = (uint16_t)(v - 0x40 + 2);
                 v = get();
-                if (v < 0 || v >= 0x40) return false;
             }
-            if ((v & T_OWNER) > g_nplayers) return false;
+            if (!ok || v >= 0x40 || (v & T_OWNER) > g_nplayers) return false;
         }
         g_map[t] = (uint8_t)((b & T_TERR) | (v & T_OWNER) | ((v & 0x20) ? T_FALL : 0));
         run--;
     }
-    if (run || bpos != bn || !plat_save_read(blk, 1) || blk[0] || !plat_save_read(m, 4) ||
-        memcmp(m, magic, 4))
-        return false;
+    /* every tile used, the stream's [0] end right after them, and the magic */
+    if (run || bpos != bn || !in(blk, 1) || blk[0] || !in(m, 4) || memcmp(m, magic, 4)) return false;
 
     path_reset();
     path_prepare_begin();

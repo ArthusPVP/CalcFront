@@ -37,22 +37,6 @@ FORCE_INLINE uint24_t lo24(const uint32_t *v)
 #endif
 }
 
-/* PL(p): the index shift is a library call on the eZ80 */
-FORCE_INLINE player_t *pl_of(uint8_t p)
-{
-#ifdef HOST
-    return PL(p);
-#else
-    union {
-        uint24_t v;
-        uint8_t b[3];
-    } u;
-    u.v = 0;
-    u.b[1] = p;
-    return (player_t *)((uint8_t *)g_pl + u.v);
-#endif
-}
-
 /* b >> 5 (terrain | fallout << 2): clang turns every C spelling of it into
  * a shift loop call on the eZ80, three rotates do it */
 FORCE_INLINE uint8_t top3(uint8_t b)
@@ -165,8 +149,9 @@ uint16_t front_scan(const uint8_t *p, uint24_t len, uint24_t rows, uint8_t def, 
 #endif
 
 /* Sample the frontier (tiles of `def` touching `att`, att != def) into the
- * ring. With stopAtFirst it only answers "is there a border at all". */
-static uint16_t scan_front(attack_t *a, uint8_t att, uint8_t def, bool stopAtFirst)
+ * ring of a. Without an attack (a = 0) it only answers "is there a border
+ * at all". */
+static uint16_t scan_front(attack_t *a, uint8_t att, uint8_t def)
 {
     player_t *pl = PL(att);
     uint16_t x, x0, x1, y0, y1;
@@ -186,7 +171,7 @@ static uint16_t scan_front(attack_t *a, uint8_t att, uint8_t def, bool stopAtFir
         if (x0 > x1 || y0 > y1) return 0;
     }
     n = front_scan(g_map + g_rowStart[y0] + x0, (uint24_t)(x1 - x0 + 1), (uint24_t)(y1 - y0 + 1), def,
-                   att, stopAtFirst ? 0 : a->ring);
+                   att, a ? a->ring : 0);
     if (a) {
         a->head = 0;
         a->count = n > RING ? RING : (uint8_t)n;
@@ -202,7 +187,7 @@ static uint16_t scan_front(attack_t *a, uint8_t att, uint8_t def, bool stopAtFir
     return n;
 }
 
-bool borders(uint8_t att, uint8_t def) { return scan_front(0, att, def, true) != 0; }
+bool borders(uint8_t att, uint8_t def) { return scan_front(0, att, def) != 0; }
 
 /* loops over attacks walk a pointer: indexing a 274-byte record multiplies */
 #define FOR_ATTACKS(a) for (a = g_at; a < g_at + MAX_ATTACKS; a++)
@@ -215,17 +200,20 @@ bool attacking(uint8_t att, uint8_t def)
     return false;
 }
 
+/* the troops of the attacks on p (not retreating); *from = the attacker of
+ * the largest (the last of equal ones), 0 for none */
 uint32_t incoming_troops(uint8_t p, uint8_t *from)
 {
     const attack_t *a;
     uint32_t sum = 0, best = 0;
-    if (from) *from = 0;
+    *from = 0;
     FOR_ATTACKS(a) {
         if (a->active && a->def == p && !a->retreat) {
-            sum += a->troops;
-            if (a->troops >= best) {
-                best = a->troops;
-                if (from) *from = a->att;
+            uint32_t t = a->troops;
+            sum += t;
+            if (t >= best) {
+                best = t;
+                *from = a->att;
             }
         }
     }
@@ -242,6 +230,22 @@ static bool may_attack(uint8_t att, uint8_t def)
     return !def || (PL(def)->alive && !ALLIED(att, def));
 }
 
+/* the first free attack slot, set up for att on def with an empty front (it
+ * stays free until attack_open), or 0 when all are in use */
+static attack_t *new_attack(uint8_t att, uint8_t def)
+{
+    attack_t *a;
+    FOR_ATTACKS(a)
+        if (!a->active) {
+            a->att = att;
+            a->def = def;
+            a->border = 0; /* a boat's budget follows the size of its local front */
+            a->head = a->count = 0;
+            return a;
+        }
+    return 0;
+}
+
 bool attack_start(uint8_t att, uint8_t def, uint32_t troops, bool removeFromOwner)
 {
     attack_t *a = 0, *o, *same = 0;
@@ -250,19 +254,14 @@ bool attack_start(uint8_t att, uint8_t def, uint32_t troops, bool removeFromOwne
     if (removeFromOwner && troops > pl->troops) troops = pl->troops;
     if (troops < 10) return false;
 
-    FOR_ATTACKS(o) {
-        if (!o->active) {
-            if (!a) a = o;
-        } else if (o->active == 1 && o->att == att && o->def == def && !o->retreat)
+    FOR_ATTACKS(o)
+        if (o->active == 1 && o->att == att && o->def == def && !o->retreat)
             same = o; /* boat attacks (active 2) are never merged into */
-    }
     if (!same) {
         uint16_t found;
+        a = new_attack(att, def);
         if (!a) return false;
-        a->att = att;
-        a->def = def;
-        a->border = 0;
-        PROF(0, found = scan_front(a, att, def, false));
+        PROF(0, found = scan_front(a, att, def));
         if (!found) return false;
     }
     if (removeFromOwner) pl->troops -= troops;
@@ -322,19 +321,9 @@ static bool attack_open(attack_t *a, attack_t *same, uint8_t att, uint8_t def, u
  * The troops come from the boat, not from the attacker's army. */
 bool attack_start_at(uint8_t att, uint8_t def, uint32_t troops, tile_t land)
 {
-    attack_t *a = 0, *o;
+    attack_t *a;
     uint8_t i;
-    if (!may_attack(att, def) || troops < 10) return false;
-    FOR_ATTACKS(o)
-        if (!o->active) {
-            a = o;
-            break;
-        }
-    if (!a) return false;
-    a->att = att;
-    a->def = def;
-    a->border = 0; /* the budget follows the size of the local front */
-    a->head = a->count = 0;
+    if (!may_attack(att, def) || troops < 10 || !(a = new_attack(att, def))) return false;
     for (i = 0; i < 4; i++) {
         tile_t n = (tile_t)(land + g_dirofs[i]);
         uint8_t b = g_map[n];
@@ -365,25 +354,44 @@ void attacks_drop_player(uint8_t p)
     }
 }
 
-static void end_attack(attack_t *a, uint8_t malusPct)
+/* end the attack, its troops back to the attacker if alive (a retreat from a
+ * player loses 25% of them; run_attack checks retreat before anything else,
+ * so it is only set here when the attack ends by retreating) */
+static void end_attack(attack_t *a)
 {
     uint32_t t = a->troops;
-    if (malusPct) t -= (t / 100) * malusPct;
+    if (a->retreat && a->def) t -= (t / 100) * 25;
     if (PL(a->att)->alive) add_troops(a->att, t);
     a->active = 0;
 }
 
+/* The first tile of p's land among the n >= 1 tiles from q, or 0. The box
+ * annex_all searches can be most of the map: assembly on the calculator
+ * (src/asm/attack.s), about 7 times faster than this C. */
+const uint8_t *find_land_c(const uint8_t *q, uint24_t n, uint8_t p)
+{
+    for (; n; n--, q++)
+        if (LAND_OF(*q, p)) return q;
+    return 0;
+}
+#if defined(HOST) || defined(CF_NOASM)
+#define find_land find_land_c
+#else
+const uint8_t *find_land(const uint8_t *q, uint24_t n, uint8_t p);
+#endif
+
+/* att takes the last tiles of def, row by row in its bounding box */
 static void annex_all(uint8_t att, uint8_t def)
 {
     player_t *dp = PL(def);
-    uint16_t x, y, x0 = dp->minx, x1 = dp->maxx, y0 = dp->miny, y1 = dp->maxy;
+    uint16_t y, x0 = dp->minx, y1 = dp->maxy;
+    uint24_t len = (uint24_t)(dp->maxx - x0 + 1);
     /* at most 2 tiles left in a box that can be large: stop at the last one */
-    for (y = y0; dp->tiles; y++) {
-        const uint8_t *row = g_map + g_rowStart[y];
-        for (x = x0;; x++) {
-            uint8_t b = row[x];
-            if (IS_LAND(b) && (b & T_OWNER) == def) conquer(TILE(x, y), att);
-            if (x == x1) break;
+    for (y = dp->miny; dp->tiles; y++) {
+        const uint8_t *q = g_map + g_rowStart[y] + x0, *end = q + len;
+        while (q < end && (q = find_land(q, (uint24_t)(end - q), def))) {
+            conquer((tile_t)(q - g_map), att);
+            q++;
         }
         if (y == y1) break;
     }
@@ -657,11 +665,8 @@ __attribute__((used)) void atk_free_tables(void)
  * window edge is not. The flood stops once only one part is left and none got out. */
 #define EW 64 /* window side */
 
-/* the ring around t: N NE E SE S SW W NW (the even ones are t's 4
- * neighbours), as tile offsets for map width encW and as window offsets */
-static int encOfs[8];
-static uint16_t encW;
-static const int8_t encWofs[8] = {-EW, 1 - EW, 1, EW + 1, EW, EW - 1, -1, -EW - 1};
+/* The ring around t is its 8 neighbours N NE E SE S SW W NW, bit 0 to 7 of
+ * a ring mask (the even ones are its 4-neighbours). */
 
 /* runs of open ring cells (bit i of m), along the ring: run[i] = its run,
  * 0 when closed. Returns how many runs hold a 4-neighbour of t. */
@@ -691,24 +696,32 @@ void enclave_tables(void)
     while (++m);
 }
 
+/* t's 4-neighbours N E S W (the even ring cells), as window offsets */
+static const int8_t encWofs[4] = {-EW, 1, EW, -1};
+
+/* flood the parts of the open land around t (ring mask m, split) */
 static void enclave_fill(tile_t t, uint8_t p, uint8_t m)
 {
     uint8_t *mark = (uint8_t *)g_mem->hq; /* window cell -> its part */
     tile_t *qt = g_mem->vlist;
-    uint16_t *qw = g_mem->hk, h = 0, e = 0, pend[5] = {0}, j;
-    uint8_t run[8], part[5] = {0}, state[5] = {0}, np = 0, left = 0, got = 0, i, k;
+    uint16_t *qw = g_mem->hk, pend[5] = {0};
+    unsigned h = 0, e = 0, j; /* (24-bit: native on the eZ80) */
+    int W = (int)g_W;
+    const int ofs[4] = {-W, 1, W, -1}, *o; /* encWofs as tile offsets */
+    /* a part is a run of open ring cells (numbered by ring_runs) holding
+     * some of t's 4-neighbours: state 0 open, 1 got out (or met another
+     * part), 2 annexed */
+    uint8_t run[8], state[5] = {0}, left, got = 0, i, k;
     uint32_t allies = PL(p)->allies;
     typedef char room[sizeof g_mem->hq == EW * EW && sizeof g_mem->hk == sizeof g_mem->vlist ? 1 : -1];
     (void)sizeof(room);
 
-    ring_runs(m, run);
+    left = ring_runs(m, run);
     memset(mark, 0, EW * EW);
-    for (i = 0; i < 8; i += 2) { /* a part per run, seeded with its 4-neighbours */
-        tile_t n = (tile_t)(t + encOfs[i]);
-        if (!run[i]) continue;
-        if (!part[run[i]]) part[run[i]] = ++np, left++;
-        k = part[run[i]];
-        if (state[k]) continue;
+    for (i = 0, o = ofs; i < 4; i++, o++) { /* each part seeded with its 4-neighbours */
+        tile_t n = (tile_t)(t + *o);
+        k = run[2 * i];
+        if (!k || state[k]) continue;
         if (!IS_LAND(g_map[n]) || (g_map[n] & T_FALL)) { /* coast, fallout */
             state[k] = 1, left--, got = 1;
             continue;
@@ -720,17 +733,17 @@ static void enclave_fill(tile_t t, uint8_t p, uint8_t m)
     }
     while (h < e && left > !got) {
         tile_t c = qt[h];
-        uint16_t w = qw[h++];
+        unsigned w = qw[h++];
         k = mark[w];
         if (state[k]) continue;
-        for (i = 0; i < 8; i += 2) {
-            tile_t n = (tile_t)(c + encOfs[i]);
-            uint8_t b = g_map[n], o = b & T_OWNER, nk;
-            uint16_t nw = (uint16_t)(w + encWofs[i]);
-            if (IS_LAND(b) && o == p) continue;
+        for (i = 0, o = ofs; i < 4; i++, o++) {
+            tile_t n = (tile_t)(c + *o);
+            uint8_t b = g_map[n], own = b & T_OWNER, nk;
+            unsigned nw = w + encWofs[i]; /* w is an inner cell: 0 <= nw < EW * EW */
+            if (IS_LAND(b) && own == p) continue;
             /* water, fallout (never annexed), an ally, the window's outer cells */
-            if (!IS_LAND(b) || (b & T_FALL) || (o && MASKBIT(allies, o)) || (uint8_t)((nw + 1) & (EW - 1)) < 2 ||
-                (uint16_t)(nw - EW) >= EW * (EW - 2))
+            if (!IS_LAND(b) || (b & T_FALL) || (own && MASKBIT(allies, own)) ||
+                (uint8_t)((uint8_t)nw + 1) % EW < 2 || nw - EW >= EW * (EW - 2))
                 break;
             nk = mark[nw];
             if (nk == k) continue;
@@ -744,7 +757,7 @@ static void enclave_fill(tile_t t, uint8_t p, uint8_t m)
             qw[e++] = nw;
             pend[k]++;
         }
-        if (i < 8) /* got out */
+        if (i < 4) /* got out */
             state[k] = 1, left--, got = 1;
         else if (--pend[k] == 0) { /* closed in: annex it */
             state[k] = 2, left--;
@@ -754,41 +767,33 @@ static void enclave_fill(tile_t t, uint8_t p, uint8_t m)
     }
 }
 
-/* the open cells (not p's land) among the ring cells of bit b, b << 2,
- * b << 4, b << 6: t's 4 neighbours (b = 1) or its diagonals (b = 2) */
-static uint8_t ring_open(const uint8_t *c, uint8_t b, uint8_t p)
+/* The ring mask of the tile at c: its ring cells that are open (not p's
+ * land), or 0 when fewer than two of its 4-neighbours are (such a ring
+ * never splits). It runs on every tile an attack takes: assembly on the
+ * calculator (src/asm/attack.s). */
+uint8_t ring_mask_c(const uint8_t *c, uint8_t p)
 {
-    const int *o = encOfs + (b >> 1);
-    uint8_t m = 0;
-    do {
-        uint8_t v = c[*o];
-        if (!LAND_OF(v, p)) m |= b;
-        o += 2;
-    } while ((b <<= 2));
+    int W = (int)g_W;
+    const int ofs[8] = {-W, 1 - W, 1, W + 1, W, W - 1, -1, -W - 1};
+    uint8_t m = 0, i;
+    for (i = 0; i < 8; i++)
+        if (!LAND_OF(c[ofs[i]], p)) m |= g_bitMask[i];
+    if (!(m & 0x55 & ((m & 0x55) - 1))) return 0; /* 0 or 1 of the even bits */
     return m;
 }
+#if defined(HOST) || defined(CF_NOASM)
+#define ring_mask ring_mask_c
+#else
+uint8_t ring_mask(const uint8_t *c, uint8_t p);
+#endif
 
-/* after p took t: annex what that closed in */
-static void enclave_check(tile_t t, uint8_t p)
-{
-    const uint8_t *c = g_map + t;
-    uint8_t m, i;
-    if (encW != g_W) {
-        encW = g_W;
-        for (i = 0; i < 8; i++) /* the row of the cell: -1 for N NE NW, 1 for SE S SW */
-            encOfs[i] = encWofs[i] + (i == 0 || i == 1 || i == 7 ? -1 : i >= 3 && i <= 5) * (int)(g_W - EW);
-    }
-    m = ring_open(c, 1, p);
-    if (!(m & (m - 1))) return; /* a split needs two open 4-neighbours */
-    m |= ring_open(c, 2, p);
-    if (encSplit[g_bitLo[m]] & g_bitMask[m]) enclave_fill(t, p, m);
-}
-
-/* conquer, timed in the profiling build; then the enclaves it closed */
+/* conquer, timed in the profiling build; then annex what that closed in */
 __attribute__((used)) void atk_conquer(tile_t t, uint8_t p)
 {
+    uint8_t m;
     PROF(1, conquer(t, p));
-    enclave_check(t, p);
+    m = ring_mask(g_map + t, p);
+    if (encSplit[g_bitLo[m]] & g_bitMask[m]) enclave_fill(t, p, m);
 }
 
 /* The tick's budget (border size + rnd_n(5), times 64), the per-tick values
@@ -797,7 +802,7 @@ __attribute__((used)) void atk_conquer(tile_t t, uint8_t p)
 void atk_setup_c(attack_t *a)
 {
     uint8_t att = a->att, def = a->def;
-    player_t *ap = pl_of(att), *dp = pl_of(def);
+    player_t *ap = PL(att), *dp = PL(def);
     uint24_t B;
 
     atk_ctx.a = a;
@@ -865,44 +870,29 @@ _Static_assert(offsetof(player_t, traitor) == 48 && PT_TRIBE == 3, "offsets");
 static void run_attack(attack_t *a)
 {
     uint8_t att = a->att, def = a->def;
-    player_t *ap = pl_of(att), *dp = pl_of(def);
+    player_t *dp = PL(def);
 
-    if (!ap->alive) {
-        a->active = 0;
-        return;
-    }
-    if (a->retreat) {
-        end_attack(a, def ? 25 : 0);
-        return;
-    }
-    if (def && (!dp->alive || ALLIED(att, def))) {
-        end_attack(a, 0);
-        return;
-    }
+    /* a dead attacker's attack just ends (end_attack refunds nobody) */
+    if (!PL(att)->alive || a->retreat || (def && (!dp->alive || ALLIED(att, def)))) goto end;
     if (a->active == 2) {
-        if (!a->count) { /* the front around the landing is gone */
-            end_attack(a, 0);
-            return;
-        }
+        if (!a->count) goto end; /* the front around the landing is gone */
     } else if (a->count == 0 || --a->rescan == 0) {
         uint16_t found;
         a->rescan = 24;
-        PROF(0, found = scan_front(a, att, def, false));
-        if (!found) {
-            end_attack(a, 0);
-            return;
-        }
+        PROF(0, found = scan_front(a, att, def));
+        if (!found) goto end;
     }
     atk_setup(a);
     switch (atk_loop()) {
-    case 2:
-        end_attack(a, 0);
-        break;
+    case 0: /* done for this tick */
+    case 1: /* over already */
+        return;
     case 3:
         annex_all(att, def);
-        if (a->active) end_attack(a, 0);
-        break;
+        if (!a->active) return;
     }
+end:
+    end_attack(a);
 }
 
 void attack_tick(void)
@@ -975,9 +965,22 @@ uint16_t attack_selftest(void)
                                  (k & 7) == 6 ? 0 : t2->ring) ||
                s != st_back() || memcmp(t1, t2, sizeof *t1);
     }
+    for (k = 0; k < 2000; k++) { /* ring masks of inner tiles, for their owner or a neighbour's */
+        tile_t t = TILE(rnd_n(g_W - 2) + 1, rnd_n(g_H - 2) + 1);
+        const uint8_t *c = g_map + t;
+        uint8_t p = c[k & 1] & T_OWNER;
+        uint24_t n;
+        bad += ring_mask(c, p) != ring_mask_c(c, p);
+        /* runs of 1 to 2^14 tiles from there (over several rows), for the
+         * owner of a tile in the run or of none */
+        n = (uint24_t)rnd_n(k & 1 ? 16384 : 600) + 1;
+        if (t + n > (uint24_t)g_W * g_H) n = (uint24_t)g_W * g_H - t;
+        p = k & 2 ? (uint8_t)rnd_n(MAXP) : c[rnd_n((uint16_t)n)] & T_OWNER;
+        bad += find_land(c, n, p) != find_land_c(c, n, p);
+    }
     for (k = 0; k < 4 * MAX_ATTACKS; k++) {
         const attack_t *a = &g_at[k % MAX_ATTACKS];
-        player_t *dp = pl_of(a->def);
+        player_t *dp = PL(a->def);
         uint32_t dt = dp->troops, s, h;
         uint8_t r;
         if (!a->active) continue;

@@ -353,9 +353,15 @@ _conquer:
 ; last of p's land tiles in the row (0: none yet), (ix-15) g_W, (ix-19..-16)
 ; neighbour mask, (ix-20) free-land flag, (ix-24) new minx, (ix-27) maxx,
 ; (ix-30) miny (0xFFFFFF: no land found yet), (ix-33) maxy, (ix-36) tiles
-; per row. Registers in the scan: HL tile, B and C count, D 31, E p.
+; per row, (ix-39) first tile of the current run of p's land, (ix-42) its
+; length as a count pair. Registers in the scan: HL tile, B and C count,
+; D 31, E p.
 ; The box's first and last tile of p in each row give the new box; the
-; neighbours of every tile of p give the mask.
+; neighbours of every tile of p give the mask. A row is taken as runs of p's
+; land: a run's inner tiles have p's land left and right, so only the tiles
+; before and after it are tested, then the rows above and below it, each
+; with the same 6-instruction loop as the scan (a tile of p costs about a
+; third of testing its 4 neighbours one by one).
 	.section	.text._scan_player,"ax",@progbits
 	.globl	_scan_player
 	.type	_scan_player,@function
@@ -394,6 +400,8 @@ _scan_player:
 	push	de			; (ix-30) miny = 0xFFFFFF: none yet
 	push	de			; (ix-33) maxy
 	push	de			; (ix-36) n
+	push	de			; (ix-39) run start
+	push	de			; (ix-42) run length
 	ld	l, (iy + P_MAXX)	; n = maxx - minx + 1
 	ld	h, (iy + P_MAXX + 1)
 	ld	e, (iy + P_MINX)
@@ -441,6 +449,7 @@ _scan_player:
 	djnz	.Ls_tile
 	dec	c
 	jr	nz, .Ls_tile
+.Ls_row_end:
 	ld	a, (ix - 7)		; end of row: any tile of p?
 	or	a, a
 	jr	z, .Ls_row_next
@@ -480,7 +489,7 @@ _scan_player:
 	jr	nz, .Ls_row_inc
 	ld	a, d
 	cp	a, (iy + P_MAXY + 1)
-	jr	z, .Ls_done
+	jp	z, .Ls_done
 .Ls_row_inc:
 	inc	de
 	jp	.Ls_row
@@ -488,42 +497,87 @@ _scan_player:
 .Ls_hit:				; p's owner bits: land?
 	ld	a, (hl)
 	tst	a, 96
-	jr	z, .Ls_next
-	ld	a, (ix - 7)
+	jp	z, .Ls_next
+	ld	a, (ix - 7)		; a run of p's land starts here
 	or	a, a
 	jr	nz, .Ls_h1
-	ld	(ix - 9), hl
+	ld	(ix - 9), hl		; the row's first
 .Ls_h1:
-	ld	(ix - 12), hl
-	push	bc
-	inc	hl			; each neighbour: p's (or water) is the
-	ld	a, (hl)			; common case, tested inline
-	and	a, d
-	cp	a, e
-	call	nz, .Ls_nb
-	dec	hl
-	dec	hl
+	ld	(ix - 39), hl
+	dec	hl			; the tile before it
 	ld	a, (hl)
 	and	a, d
 	cp	a, e
 	call	nz, .Ls_nb
 	inc	hl
-	ld	bc, (ix - 15)
-	add	hl, bc
+.Ls_run:				; to the end of the run (or of the box)
+	inc	hl
+	djnz	.Ls_rt
+	dec	c
+	jr	z, .Ls_rend
+.Ls_rt:
+	ld	a, (hl)
+	and	a, d
+	cp	a, e
+	jr	nz, .Ls_rend
+	ld	a, (hl)
+	tst	a, 96
+	jr	nz, .Ls_run
+.Ls_rend:				; HL: the tile after the run
 	ld	a, (hl)
 	and	a, d
 	cp	a, e
 	call	nz, .Ls_nb
+	dec	hl
+	ld	(ix - 12), hl		; the row's last (so far)
+	inc	hl
+	push	hl
+	push	bc
+	ld	de, (ix - 39)		; run length as a count pair
 	or	a, a
-	sbc	hl, bc
-	sbc	hl, bc
+	sbc	hl, de
+	ld	b, l
+	ld	c, h
+	ld	a, b
+	or	a, a
+	jr	z, .Ls_v1
+	inc	c
+.Ls_v1:
+	ld	(ix - 42), bc
+	ld	hl, (ix - 39)		; the row above the run
+	ld	de, (ix - 15)
+	or	a, a
+	sbc	hl, de
+	call	.Ls_seg
+	ld	hl, (ix - 39)		; the row below
+	ld	de, (ix - 15)
+	add	hl, de
+	ld	bc, (ix - 42)
+	call	.Ls_seg
+	pop	bc
+	pop	hl
+	ld	a, c			; C = 0: the run ended the box row
+	or	a, a
+	jp	z, .Ls_row_end
+	jp	.Ls_next		; the tile after the run is not p's land
+
+.Ls_seg:				; B, C tiles from HL: neighbours of the run
+	ld	d, 31
+	ld	e, (ix + 6)
+.Ls_seg1:
 	ld	a, (hl)
 	and	a, d
 	cp	a, e
-	call	nz, .Ls_nb
-	add	hl, bc
-	pop	bc
-	jp	.Ls_next
+	jr	nz, .Ls_seg3		; (a jr: fewer bytes to fetch than call nz)
+.Ls_seg2:
+	inc	hl
+	djnz	.Ls_seg1
+	dec	c
+	jr	nz, .Ls_seg1
+	ret
+.Ls_seg3:
+	call	.Ls_nb
+	jr	.Ls_seg2
 
 .Ls_nb:					; neighbour at HL, not p's (keeps HL, BC, DE)
 	ld	a, (hl)
@@ -589,11 +643,16 @@ _scan_player:
 ; const uint8_t *coast_find(const uint8_t *q, uint16_t n, uint8_t p, uint8_t comp)
 ;   The first of the n tiles from q that is p's land beside water body comp
 ;   (a neighbour with (b & 0x67) == comp), or 0. Same result as coast_find_c.
-;   IY = arguments; in the scan: HL tile, B and C count, D 31, E p.
+;   IY = arguments; in the scan: HL tile, B and C count, D 31, E p. g_W is
+;   copied to a 24-bit variable first: a tile of p loads it in one go.
 	.section	.text._coast_find,"ax",@progbits
 	.globl	_coast_find
 	.type	_coast_find,@function
 _coast_find:
+	ld	hl, (_g_W)		; cf_w = g_W, 24 bits
+	ld	(cf_w), hl
+	xor	a, a
+	ld	(cf_w + 2), a
 	ld	iy, 0
 	add	iy, sp
 	ld	hl, (iy + 3)
@@ -629,48 +688,53 @@ _coast_find:
 	ld	a, (hl)
 	tst	a, 96
 	jr	z, .Lf_next
+	ld	e, (iy + 12)		; E = comp for the 4 tests
+	inc	hl			; right
+	ld	a, (hl)
+	and	a, 067h
+	cp	a, e
+	jr	z, .Lf_yes_r
+	dec	hl			; left
+	dec	hl
+	ld	a, (hl)
+	and	a, 067h
+	cp	a, e
+	jr	z, .Lf_yes_l
+	inc	hl
 	push	bc
-	push	hl
-	ld	bc, 0
-	ld	a, (_g_W)
-	ld	c, a
-	ld	a, (_g_W + 1)
-	ld	b, a
-	ld	e, (iy + 12)
-	inc	hl
+	ld	bc, (cf_w)
+	add	hl, bc			; below
 	ld	a, (hl)
 	and	a, 067h
 	cp	a, e
-	jr	z, .Lf_yes
-	dec	hl
-	dec	hl
-	ld	a, (hl)
-	and	a, 067h
-	cp	a, e
-	jr	z, .Lf_yes
-	inc	hl
-	add	hl, bc
-	ld	a, (hl)
-	and	a, 067h
-	cp	a, e
-	jr	z, .Lf_yes
-	or	a, a
+	jr	z, .Lf_yes_d
+	or	a, a			; above
 	sbc	hl, bc
 	sbc	hl, bc
 	ld	a, (hl)
 	and	a, 067h
 	cp	a, e
-	jr	z, .Lf_yes
-	pop	hl
+	add	hl, bc			; (keeps Z)
 	pop	bc
+	ret	z
 	ld	e, (iy + 9)
 	jr	.Lf_next
-.Lf_yes:
-	pop	hl
+.Lf_yes_d:
+	or	a, a
+	sbc	hl, bc
 	pop	bc
+	ret
+.Lf_yes_r:
+	dec	hl
+	ret
+.Lf_yes_l:
+	inc	hl
 	ret
 .Lf_end_fn:
 	.size	_coast_find, .Lf_end_fn-_coast_find
+
+	.section	.bss._cf_w,"aw",@nobits
+cf_w:	.zero	3
 
 	.extern	_g_map
 	.extern	_g_W

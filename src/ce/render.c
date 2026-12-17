@@ -27,9 +27,10 @@ uint8_t zsh;           /* log2(zoom) */
 uint8_t railLo, railN; /* rail mark inside big tiles: offset and size */
 bool railOn;           /* any railway to draw */
 
+/* tiles whose owner changed since the last frame (each frame takes them all) */
 #define DQ 1024
 static tile_t dq[DQ];
-static unsigned dqh, dqn;
+static unsigned dqn;
 #define SQ 32
 static tile_t sq[SQ];
 static uint8_t sqn;
@@ -80,7 +81,8 @@ void r_palette(void)
     build_masks();
 }
 
-/* palette entry i = c * k / 9 (each of r, g, b); the result also in palRGB */
+/* palette entry i = c * k / 9 (each of r, g, b); the result also in palRGB
+ * (c may be palRGB: each entry is read before it is written) */
 static uint8_t palRGB[3];
 static void pal(uint8_t i, const uint8_t *c, uint8_t k)
 {
@@ -95,7 +97,7 @@ void r_player_colors(void)
      * each next member of a team a little darker */
     static const uint8_t teamCol[11] = {6, 1, 7, 2, 0, 3, 4, 5, 8, 9, 11};
     static const uint8_t youRGB[3] = {235, 45, 45};
-    uint8_t p, n = 0, members[MAXP / 2] = {0}, grey[3], fillc[3];
+    uint8_t p, n = 0, members[MAXP / 2] = {0}, grey[3];
     for (p = 1; p < MAXP; p++) {
         uint8_t k = 9, t = g_pl[p].team;
         const uint8_t *c;
@@ -110,8 +112,7 @@ void r_player_colors(void)
         } else
             c = nationRGB[n++ % 20];
         pal(C_FILL + p, c, k);
-        memcpy(fillc, palRGB, 3);
-        pal(C_BORDER + p, fillc, 5);
+        pal(C_BORDER + p, palRGB, 5); /* border: the fill, darker */
     }
 }
 
@@ -310,14 +311,21 @@ void paint_rect(int x0, int y0, int x1, int y1);
 void repaint_tile(int x, int y, tile_t t);
 #endif
 
+/* repaint neighbour (x, y) = n of a tile whose owner changed if its border
+ * shading can change: owned land on the map (the colour of any other tile
+ * does not depend on its neighbours, so it is still right on screen) */
+static void repaint_neighbour(int x, int y, tile_t n)
+{
+    if ((unsigned)x < g_W && (unsigned)y < g_H && colLUT[g_map[n]] >= C_FILL) repaint_tile(x, y, n);
+}
+
 void ui_dirty(tile_t t)
 {
     if (dqn >= DQ) {
         fullReq = true;
         return;
     }
-    dq[(dqh + dqn) & (DQ - 1)] = t;
-    dqn++;
+    dq[dqn++] = t;
 }
 
 void ui_dirty_unit(tile_t t)
@@ -363,9 +371,13 @@ static void outline(int x, int y, int n, uint8_t c)
     fill(x + n - 1, y, 1, n, c);
 }
 
-/* 7x7 structure glyphs, one byte per row, bit 6 = left */
-static const uint8_t structGlyph[7][7] = {
-    {0, 0, 0, 0, 0, 0, 0},
+/* 7x7 glyphs, one byte per row, bit 6 = left: first the ships (a transport
+ * boat is an "x", a trade ship a dot, a warship a "+"), then the structures */
+#define SHIPS 3
+static const uint8_t glyph[SHIPS + 6][7] = {
+    {0x00, 0x22, 0x36, 0x1C, 0x36, 0x22, 0x00}, /* transport boat */
+    {0x00, 0x00, 0x1C, 0x1C, 0x1C, 0x00, 0x00}, /* trade ship */
+    {0x1C, 0x1C, 0x7F, 0x7F, 0x7F, 0x1C, 0x1C}, /* warship */
     {0x03, 0x33, 0x3B, 0x3F, 0x7F, 0x55, 0x7F}, /* city: skyline */
     {0x7F, 0x7F, 0x7F, 0x3E, 0x3E, 0x1C, 0x08}, /* defense post: shield */
     {0x08, 0x1C, 0x08, 0x08, 0x49, 0x2A, 0x1C}, /* port: anchor */
@@ -374,41 +386,34 @@ static const uint8_t structGlyph[7][7] = {
     {0x41, 0x22, 0x14, 0x08, 0x1C, 0x3E, 0x7F}, /* SAM: radar */
 };
 
-/* ship glyphs, 7x7, one byte per row, bit 6 = left: a transport boat is an
- * "x", a trade ship a dot, a warship a "+" */
-static const uint8_t shipGlyph[3][7] = {
-    {0x00, 0x22, 0x36, 0x1C, 0x36, 0x22, 0x00}, /* transport boat */
-    {0x00, 0x00, 0x1C, 0x1C, 0x1C, 0x00, 0x00}, /* trade ship */
-    {0x1C, 0x1C, 0x7F, 0x7F, 0x7F, 0x1C, 0x1C}, /* warship */
-};
-
-/* pre-built masks: 0 = transparent, 1 = black outline, 2 = body colour;
- * a glyph pixel (x, y) is mask pixel (x + 1, y + 1), centre (4, 4) */
+/* pre-built 9x9 masks, in the order of the glyphs: glyph pixel (x, y) is
+ * mask pixel (x + 1, y + 1), centre (4, 4). Ships: 0 = transparent, 1 =
+ * black outline, 2 = body colour; structure badges: 0 = black frame, 1 =
+ * background, 2 = glyph */
 #define SM 9
-static uint8_t shipMask[3][SM][SM];
-/* structure badges: 0 = black frame, 1 = background, 2 = glyph */
-static uint8_t structMask[7][9][9];
+static uint8_t mask[SHIPS + 6][SM][SM];
+#define SHIP_MASK(type) mask[(type) - U_BOAT]
+#define STRUCT_MASK(type) mask[SHIPS + (type) - U_CITY]
 
 static void build_masks(void)
 {
+    const uint8_t *g = glyph[0];
     uint8_t k, x, y;
-    for (k = 0; k < 9; k++) {
-        /* ships 0-2, then structures 1-6 */
-        const uint8_t *g = k < 3 ? shipGlyph[k] : structGlyph[k - 2];
-        uint8_t *m = k < 3 ? &shipMask[k][1][1] : &structMask[k - 2][1][1];
+    for (k = 0; k < SHIPS + 6; k++) {
+        uint8_t *m = &mask[k][1][1];
         for (y = 0; y < 7; y++, g++, m += SM)
             for (x = 0; x < 7; x++) {
                 uint8_t *q = m + x;
                 if (*g & (0x40 >> x)) {
                     *q = 2;
-                    if (k < 3) {
+                    if (k < SHIPS) {
                         /* outline around a ship's body (idempotent: no clear needed) */
                         if (!q[-1]) q[-1] = 1;
                         if (!q[1]) q[1] = 1;
                         if (!q[-SM]) q[-SM] = 1;
                         if (!q[SM]) q[SM] = 1;
                     }
-                } else if (k >= 3)
+                } else if (k >= SHIPS)
                     *q = 1;
             }
     }
@@ -472,7 +477,7 @@ static void draw_struct(const unit_t *u, int cx, int cy)
     cols[0] = C_BLACK;
     cols[1] = C_BORDER + u->owner;
     cols[2] = BUILT(u) ? C_WHITE : C_GREY;
-    blit(&structMask[u->type][0][0], 9, 9, cx - 4, cy - 4, cols);
+    blit(&STRUCT_MASK(u->type)[0][0], SM, SM, cx - 4, cy - 4, cols);
     if ((u->aux & 1) && BUILT(u)) {
         /* train station: yellow corners */
         px(cx - 4, cy - 4, C_YELLOW);
@@ -497,7 +502,7 @@ static void draw_ship(const unit_t *u, int cx, int cy)
     cols[0] = 0xFF; /* transparent */
     cols[1] = C_BLACK;
     cols[2] = C_FILL + u->owner;
-    blit(&shipMask[u->type - U_BOAT][0][0], SM, SM, cx - 4, cy - 4, cols);
+    blit(&SHIP_MASK(u->type)[0][0], SM, SM, cx - 4, cy - 4, cols);
     if (u->type == U_TRADE && u->owner != u->orig) px(cx, cy, C_BLACK); /* captured */
     if (u->type == U_WARSHIP) {
         uint8_t max = (uint8_t)WS_MAXHP(u), w = (uint8_t)((u->hp * 9u + max - 1) / max), x;
@@ -527,33 +532,50 @@ static void sprite(const unit_t *u, int cx, int cy)
     }
 }
 
-/* midpoint circle with per-pixel clipping; colour 0xFF repaints the map
- * under it instead */
+static void paint_mark(int x0, int y0, int x1, int y1);
+
+/* midpoint circle with per-pixel clipping, drawn a run of points with the
+ * same x at a time; colour 0xFF repaints (and marks) the map under it
+ * instead (a call per pixel made aiming a nuke slow) */
 #define UNDER 0xFF
+
+/* the ring points (x, a..b) of the first octant and their 7 mirror images:
+ * 8 one-pixel-wide runs (vertical on the left and right, horizontal on the
+ * top and bottom) */
+static void ring_octants(int cx, int cy, int x, int a, int b, uint8_t c)
+{
+    uint8_t k;
+    for (k = 0; k < 8; k++) {
+        int s = (k & 1) ? -x : x, lo = (k & 2) ? -b : a, n = b - a + 1;
+        int X = cx + s, Y = cy + lo, w = 1, h = n;
+        if (k & 4) {
+            X = cx + lo;
+            Y = cy + s;
+            w = n;
+            h = 1;
+        }
+        if (c == UNDER)
+            paint_mark(X, Y, X + w - 1, Y + h - 1);
+        else
+            fill(X, Y, w, h, c);
+    }
+}
+
 static void ring(int cx, int cy, int r, uint8_t c)
 {
-    int x = r, y = 0, e = 1 - r;
-    uint8_t k;
+    int x = r, y = 0, e = 1 - r, y0 = 0; /* y0: start of the run at this x */
     while (x >= y) {
-        for (k = 0; k < 8; k++) {
-            int X = (k & 4) ? y : x, Y = (k & 4) ? x : y;
-            if (k & 1) X = -X;
-            if (k & 2) Y = -Y;
-            X += cx;
-            Y += cy;
-            if (c == UNDER)
-                paint_rect(X, Y, X, Y);
-            else
-                px(X, Y, c);
-        }
         y++;
         if (e < 0)
             e += 2 * y + 1;
         else {
+            ring_octants(cx, cy, x, y0, y - 1, c);
+            y0 = y;
             x--;
             e += 2 * (y - x) + 1;
         }
     }
+    if (y0 < y) ring_octants(cx, cy, x, y0, y - 1, c);
 }
 
 /* -12 < cx < SCR_W + 12 and the same for cy: one unsigned compare each */
@@ -616,17 +638,36 @@ static void paint_mark(int x0, int y0, int x1, int y1)
     mark(x0, y0, x1, y1);
 }
 
+/* "the box": the screen rectangle (viewport coords, inclusive) of the
+ * sprite or cursor at hand, set by box_at / cursor_box; the box_* calls
+ * spare each caller passing its four corners */
+static int bx0, by0, bx1, by1;
+static void box_at(int cx, int cy, const int8_t *ext) /* ext: left, top, right, bottom of (cx, cy) */
+{
+    bx0 = cx + ext[0];
+    by0 = cy + ext[1];
+    bx1 = cx + ext[2];
+    by1 = cy + ext[3];
+}
+static bool box_touched(void) { return touched(bx0, by0, bx1, by1); }
+static void box_mark(void) { mark(bx0, by0, bx1, by1); }
+static void box_paint(void) { paint_mark(bx0, by0, bx1, by1); }
+
 #ifdef CF_PERF
 uint8_t g_perfNb, g_perfNm;
 #endif
 
 static uint8_t drawnHi; /* every sprite on screen came from a slot below this */
-static int16_t lastSel = -1; /* selection box drawn last frame */
+/* slot of the selection box drawn last frame; 0xFF = none (r_sel = -1 as a
+ * byte: slots are below MAX_UNITS) */
+static uint8_t lastSel = 0xFF;
+_Static_assert(MAX_UNITS < 0xFF, "selection slots");
 
-/* screen extent of a moving sprite around its centre: left, top, right, bottom */
+/* screen extent of a sprite around its centre: left, top, right, bottom */
 static const int8_t spriteBox[U_TYPES][4] = {
-    {0, 0, 0, 0},     {0, 0, 0, 0},     {0, 0, 0, 0},     {0, 0, 0, 0},
-    {0, 0, 0, 0},     {0, 0, 0, 0},     {0, 0, 0, 0},
+    {0, 0, 0, 0},
+    {-9, -4, 9, 7}, {-9, -4, 9, 7}, {-9, -4, 9, 7}, /* buildings: badge, level */
+    {-9, -4, 9, 7}, {-9, -4, 9, 7}, {-9, -4, 9, 7}, /* bar below (all alike) */
     {-3, -3, 3, 3},   /* boat */
     {-2, -2, 2, 2},   /* trade ship */
     {-5, -7, 5, 4},   /* warship (health bar above) */
@@ -636,19 +677,11 @@ static const int8_t spriteBox[U_TYPES][4] = {
     {0, 0, 0, 0},
 };
 
-static void sprite_rect(uint8_t type, bool sel, int cx, int cy, int *x0, int *y0, int *x1, int *y1)
+/* the box of a sprite, or of the selection outline around it */
+static void sprite_box(uint8_t type, bool sel, int cx, int cy)
 {
-    if (sel) {
-        *x0 = cx - 8;
-        *y0 = cy - 8;
-        *x1 = cx + 8;
-        *y1 = cy + 8;
-        return;
-    }
-    *x0 = cx + spriteBox[type][0];
-    *y0 = cy + spriteBox[type][1];
-    *x1 = cx + spriteBox[type][2];
-    *y1 = cy + spriteBox[type][3];
+    static const int8_t selBox[4] = {-8, -8, 8, 8};
+    box_at(cx, cy, sel ? selBox : spriteBox[type]);
 }
 
 /* Draw sprites: buildings first, then everything that moves, each in slot
@@ -656,7 +689,7 @@ static void sprite_rect(uint8_t type, bool sel, int cx, int cy, int *x0, int *y0
  * earlier sprite was painted where it stands (all = everything). */
 static void overlays(bool all)
 {
-    uint8_t i, hi = g_unHi;
+    uint8_t i, hi = g_unHi, sel = (uint8_t)r_sel;
     const unit_t *u;
     PERF_START();
 #ifdef CF_PERF
@@ -672,12 +705,14 @@ static void overlays(bool all)
          * zoom changes redraw everything, so none is left behind */
         if (zoom == 1 || (!all && !dirtyAny)) continue; /* nothing painted over: still on screen */
         scr_xy(u->pos, &cx, &cy);
-        if (!on_screen(cx, cy) || !(all || touched(cx - 9, cy - 4, cx + 9, cy + 7))) continue;
+        if (!on_screen(cx, cy)) continue;
+        box_at(cx, cy, spriteBox[U_CITY]);
+        if (!(all || box_touched())) continue;
 #ifdef CF_PERF
         g_perfNb++;
 #endif
         sprite(u, cx, cy);
-        mark(cx - 9, cy - 4, cx + 9, cy + 7);
+        box_mark();
     }
     PERF_ADD(4);
     for (i = 0, u = g_un; i < hi; i++, u++) {
@@ -699,34 +734,31 @@ static void overlays(bool all)
         drawnType[i] = t;
         /* what else forces a repaint: warship health, explosion size */
         drawnLevel[i] = t == U_WARSHIP ? u->hp : u->level;
-        if (!all && !changed && !dirtyAny && i != r_sel && t != U_BOOM) continue;
+        if (!all && !changed && !dirtyAny && i != sel && t != U_BOOM) continue;
         scr_xy(u->pos, &cx, &cy);
         if (t == U_BOOM) {
             int r = u->level * zoom;
-            ring(cx, cy, r, (u->timer & 1) ? C_YELLOW : C_RED);
+            ring(cx, cy, r, ((uint8_t)u->timer & 1) ? C_YELLOW : C_RED);
             mark(cx - r, cy - r, cx + r, cy + r);
             continue;
         }
         if (!on_screen(cx, cy)) continue;
-        {
-            int bx0, by0, bx1, by1;
-            sprite_rect(t, i == r_sel, cx, cy, &bx0, &by0, &bx1, &by1);
-            if (!(all || changed || i == r_sel || touched(bx0, by0, bx1, by1))) continue;
+        sprite_box(t, i == sel, cx, cy);
+        if (!(all || changed || i == sel || box_touched())) continue;
 #ifdef CF_PERF
-            g_perfNm++;
+        g_perfNm++;
 #endif
-            sprite(u, cx, cy);
-            mark(bx0, by0, bx1, by1);
-        }
-        if (i == r_sel) {
+        sprite(u, cx, cy);
+        box_mark();
+        if (i == sel) {
             outline(cx - 8, cy - 8, 17, (clock() & (CLOCKS_PER_SEC / 4)) ? C_YELLOW : C_WHITE);
         }
     }
     PERF_ADD(5);
 }
 
-/* cursor bounding box on screen (viewport coords), one axis: c0 is the
- * cursor tile's corner, r its nuke ring */
+/* the cursor's box (viewport coords), one axis: c0 is the cursor tile's
+ * corner, r its nuke ring */
 static void cursor_axis(int c0, int r, int *lo, int *hi)
 {
     int c = c0 + (zoom >> 1);
@@ -741,10 +773,10 @@ static void cursor_axis(int c0, int r, int *lo, int *hi)
     if (c + r > *hi) *hi = c + r;
 }
 
-static void cursor_box(int cx, int cy, int r, int *x0, int *y0, int *x1, int *y1)
+static void cursor_box(int cx, int cy, int r)
 {
-    cursor_axis(cx, r, x0, x1);
-    cursor_axis(cy, r, y0, y1);
+    cursor_axis(cx, r, &bx0, &bx1);
+    cursor_axis(cy, r, &by0, &by1);
 }
 
 static void cursor(void)
@@ -768,13 +800,13 @@ static void cursor(void)
     if (curRing) ring(mx, my, curRing, C_RED);
 }
 
-/* the map back under the cursor (its box: the cross needs no less) */
+/* the map back under the cursor (its box: the cross needs no less) and its
+ * nuke ring, marked so the sprites there are drawn again */
 static void erase_cursor(void)
 {
-    int x0, y0, x1, y1;
     if (curSX == -100) return;
-    cursor_box(curSX, curSY, 0, &x0, &y0, &x1, &y1);
-    paint_rect(x0, y0, x1, y1);
+    cursor_box(curSX, curSY, 0);
+    box_paint();
     if (curRing) ring(curSX + (zoom >> 1), curSY + (zoom >> 1), curRing, UNDER);
     curSX = -100;
 }
@@ -782,7 +814,7 @@ static void erase_cursor(void)
 /* -------------------------------------------------------------- frame --- */
 void r_reset(void)
 {
-    dqn = dqh = 0;
+    dqn = 0;
     sqn = 0;
     fullReq = true;
     memset(drawnAt, 0xFF, sizeof drawnAt);
@@ -863,21 +895,15 @@ void r_full(void)
 static bool slide_view(void)
 {
     int px = (camx - drawnCamX) << zsh, py = (camy - drawnCamY) << zsh;
-    int apx = px, apy = py, n, step = SCR_W, off = py * SCR_W + px;
+    int apx = px < 0 ? -px : px, apy = py < 0 ? -py : py;
     uint8_t *d = VRAM + (unsigned)vy0 * SCR_W;
-    if (px < 0) {
-        apx = -px;
-        d += apx;
-    }
-    /* new pixel (x, y) = old pixel (x + px, y + py): copy rows away from
-     * the side they move to, so no row is overwritten before it is read */
-    if (py < 0) {
-        apy = -py;
-        d += (vh - 1) * SCR_W;
-        step = -SCR_W;
-    }
     if (apx >= SCR_W * 3 / 4 || (unsigned)apy >= (vh * 3u) >> 2) return false;
-    for (n = vh - apy; n; n--, d += step) memmove(d, d + off, SCR_W - apx);
+    /* new pixel (x, y) = old pixel (x + px, y + py), as one block copy of
+     * the view from its first kept pixel to its last one: what it also
+     * moves at the ends of the rows lands in the strips painted below */
+    if (px < 0) d += apx;
+    if (py < 0) d += apy * SCR_W;
+    memmove(d, d + py * SCR_W + px, (unsigned)(vh - apy) * SCR_W - apx);
     if (px) {
         int x0 = px > 0 ? SCR_W - px : 0;
         paint_mark(x0, 0, x0 + apx - 1, vh - 1);
@@ -898,26 +924,18 @@ static bool slide_view(void)
 
 void r_frame(void)
 {
-    uint8_t i, hi;
+    uint8_t i, hi, sel = (uint8_t)r_sel; /* 0xFF: none, as lastSel */
     uint16_t n;
     const unit_t *u;
-    int ncx, ncy, x0, y0, x1, y1;
+    const tile_t *q;
+    int ncx, ncy, ncRing = nukeRing * zoom;
     bool curMoved;
     PERF_START();
     railOn = rail_any();
-    if (fullReq) {
-        r_full();
-        PERF_ADD(9);
-        return;
-    }
     memset(dcell, 0, sizeof dcell);
     dirtyAny = false;
     memset(paintedT, 0xFF, sizeof paintedT);
-    if ((camx != drawnCamX || camy != drawnCamY) && !slide_view()) {
-        r_full();
-        PERF_ADD(9);
-        return;
-    }
+    if (fullReq || ((camx != drawnCamX || camy != drawnCamY) && !slide_view())) goto full;
     /* map under sprites that moved, changed or vanished */
     hi = drawnHi > g_unHi ? drawnHi : g_unHi;
     for (i = 0, u = g_un; i < hi; i++, u++) {
@@ -933,14 +951,13 @@ void r_frame(void)
             }
             continue;
         }
-        if (u->type != dt || u->pos != drawnAt[i] || i == r_sel || i == lastSel ||
+        if (u->type != dt || u->pos != drawnAt[i] || i == sel || i == lastSel ||
             (dt == U_WARSHIP && u->hp != drawnLevel[i])) {
             int cx, cy;
             scr_xy(drawnAt[i], &cx, &cy);
             if (on_screen(cx, cy)) {
-                int bx0, by0, bx1, by1;
-                sprite_rect(dt, i == r_sel || i == lastSel, cx, cy, &bx0, &by0, &bx1, &by1);
-                paint_mark(bx0, by0, bx1, by1);
+                sprite_box(dt, i == sel || i == lastSel, cx, cy);
+                box_paint();
             }
             if (u->type == U_NONE) drawnType[i] = 0;
         }
@@ -948,50 +965,46 @@ void r_frame(void)
     if (g_unHi <= drawnHi) {
         while (drawnHi && !drawnType[drawnHi - 1]) drawnHi--;
     }
-    lastSel = r_sel;
+    lastSel = sel;
     PERF_ADD(6);
     /* the cursor: only when it moved or its nuke ring changed */
     ncx = ((int)curx - camx) << zsh;
     ncy = ((int)cury - camy) << zsh;
-    curMoved = ncx != curSX || ncy != curSY || nukeRing * zoom != curRing;
-    if (curMoved && curSX != -100) {
-        cursor_box(curSX, curSY, curRing, &x0, &y0, &x1, &y1);
-        erase_cursor();
-        mark(x0, y0, x1, y1);
-    }
+    curMoved = ncx != curSX || ncy != curSY || ncRing != curRing;
+    if (curMoved) erase_cursor();
     PERF_ADD(8);
     for (i = 0; i < sqn; i++) {
         int cx, cy;
         scr_xy(sq[i], &cx, &cy);
-        paint_mark(cx - 9, cy - 4, cx + 9, cy + 7);
+        box_at(cx, cy, spriteBox[U_CITY]);
+        box_paint();
     }
     sqn = 0;
-    for (n = dqn; n; n--) {
-        tile_t t = dq[dqh];
+    for (n = dqn, q = dq; n; n--) {
+        tile_t t = *q++;
         int sx = scr_xy_a(t) - (zoom >> 1), sy = scr_y - (zoom >> 1), x = scr_tx, y = scr_ty;
-        dqh = (dqh + 1) & (DQ - 1);
         /* off screen with its 4 neighbours (vh need not be a multiple of zoom) */
         if (sx < -zoom || sx > SCR_W || sy < -zoom || sy >= vh + zoom) continue;
         /* the tile and its 4 neighbours (their border shading may change) */
         repaint_tile(x, y, t);
-        repaint_tile(x - 1, y, (tile_t)(t - 1));
-        repaint_tile(x + 1, y, (tile_t)(t + 1));
-        repaint_tile(x, y - 1, (tile_t)(t - g_W));
-        repaint_tile(x, y + 1, (tile_t)(t + g_W));
+        repaint_neighbour(x - 1, y, (tile_t)(t - 1));
+        repaint_neighbour(x + 1, y, (tile_t)(t + 1));
+        repaint_neighbour(x, y - 1, (tile_t)(t - g_W));
+        repaint_neighbour(x, y + 1, (tile_t)(t + g_W));
         mark(sx - zoom, sy - zoom, sx + 2 * zoom - 1, sy + 2 * zoom - 1);
     }
     dqn = 0;
     PERF_ADD(7);
-    if (fullReq) {
-        r_full();
-        PERF_ADD(9);
-        return;
-    }
+    if (fullReq) goto full;
     overlays(false);
     PERF_SKIP();
-    cursor_box(ncx, ncy, nukeRing * zoom, &x0, &y0, &x1, &y1);
-    if (curMoved || touched(x0, y0, x1, y1)) cursor();
+    cursor_box(ncx, ncy, ncRing);
+    if (curMoved || box_touched()) cursor();
     PERF_ADD(8);
+    return;
+full:
+    r_full();
+    PERF_ADD(9);
 }
 
 /* the home screen's backdrop: the map at one pixel per tile, centred in the
@@ -1165,7 +1178,7 @@ uint16_t draw_selftest(void)
         }
         case 3: {
             uint8_t cols[3];
-            const uint8_t *m = st_rnd(2) ? &structMask[1 + st_rnd(6)][0][0] : &shipMask[st_rnd(3)][0][0];
+            const uint8_t *m = &mask[st_rnd(SHIPS + 6)][0][0];
             bool a;
             cols[0] = st_rnd(2) ? 0xFF : c;
             cols[1] = (uint8_t)(c + 1);

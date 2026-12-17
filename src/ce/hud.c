@@ -9,15 +9,17 @@
 bool proMode;
 uint8_t topH = 12, infoY = 218, keysY = 228;
 
-/* what each part shows now (bars: widths and text) */
-/* (info line and keys: colour + 1, text, '\n', second text) */
-static char shownTop[4][24], shownInfo[76], shownKey[5][24];
-static bool topAll = true, infoAll = true, keysAll = true;
+/* what each part shows now (bars: widths and text; info line and keys:
+ * colour + 1, text, '\n', second text). Never empty, so an emptied part
+ * is always redrawn, and an empty first part means the whole bar is. */
+static struct {
+    char top[4][24], info[76], key[5][24];
+} shown;
 static const char *shownTip;
 
 void hud_invalidate(void)
 {
-    topAll = infoAll = keysAll = true;
+    memset(&shown, 0, sizeof shown);
     shownTip = 0;
 }
 
@@ -51,6 +53,15 @@ static char *s_uint(char *dst, unsigned v, uint8_t digits)
     return dst;
 }
 
+/* v hundredths as "1.23" (two) or v tenths as "1.2" */
+static char *s_fixed(char *dst, unsigned v, bool two)
+{
+    unsigned div = two ? 100 : 10;
+    dst = s_uint(dst, v / div, 1);
+    *dst++ = '.';
+    return s_uint(dst, v % div, 1 + two);
+}
+
 /* 950 -> "950", 12345 -> "12.3K", 1234567 -> "1.23M" (3 significant
  * digits, truncated). Works on hundredths of the unit in 24-bit integers:
  * 32-bit divisions are long library calls on the eZ80. */
@@ -64,11 +75,12 @@ char *s_num(char *dst, uint32_t v)
         unit = 'M';
     } else
         n = (unsigned)v / 10;
-    dst = s_uint(dst, n / 100, 1);
-    if (n < 10000) { /* under 100: one decimal, under 10: two */
-        *dst++ = '.';
-        dst = n < 1000 ? s_uint(dst, n % 100, 2) : s_uint(dst, n % 100 / 10, 1);
-    }
+    if (n < 1000) /* under 10: two decimals */
+        dst = s_fixed(dst, n, true);
+    else if (n < 10000) /* under 100: one */
+        dst = s_fixed(dst, n / 10, false);
+    else
+        dst = s_uint(dst, n / 100, 1);
     *dst++ = unit;
     *dst = 0;
     return dst;
@@ -80,15 +92,13 @@ char *s_troops(char *dst, uint32_t v) { return s_num(dst, v / 10); }
 /* 1234 -> "12.34%" (two decimals) or "12.3%" */
 char *s_pct(char *dst, uint16_t p100, bool two)
 {
-    uint16_t v = two ? p100 : (uint16_t)((p100 + 5) / 10), div = two ? 100 : 10;
-    dst = s_num(dst, v / div);
-    *dst++ = '.';
-    dst = s_uint(dst, v % div, two ? 2 : 1);
+    dst = s_fixed(dst, two ? p100 : (p100 + 5u) / 10, two);
     *dst++ = '%';
     *dst = 0;
     return dst;
 }
 
+/* s seconds as m:ss, or h:mm:ss from an hour */
 char *s_time(char *dst, uint32_t s)
 {
     uint16_t m = (uint16_t)(s / 60);
@@ -143,11 +153,12 @@ uint32_t troops_out(uint8_t p)
     uint32_t out = 0;
     uint8_t i;
     const attack_t *a;
+    const unit_t *u = g_un;
     outFronts = outBoats = 0;
     for (a = g_at; a < g_at + MAX_ATTACKS; a++)
         if (a->active && a->att == p) out += a->troops, outFronts++;
-    for (i = 0; i < g_unHi; i++)
-        if (g_un[i].type == U_BOAT && g_un[i].owner == p) out += g_un[i].troops, outBoats++;
+    for (i = 0; i < g_unHi; i++, u++)
+        if (u->type == U_BOAT && u->owner == p) out += u->troops, outBoats++;
     return out;
 }
 
@@ -155,11 +166,6 @@ void hud_text(const char *s, int x, uint8_t y, uint8_t color)
 {
     gfx_SetTextFGColor(color);
     gfx_PrintStringXY(s, x, y);
-}
-
-void hud_center(const char *s, uint8_t y, uint8_t color)
-{
-    hud_text(s, (SCR_W - (int)gfx_GetStringWidth(s)) / 2, y, color);
 }
 
 void hud_panel(void)
@@ -181,17 +187,32 @@ static void frame_box(int x, uint8_t y, int w, uint8_t h, uint8_t border, uint8_
     gfx_Rectangle_NoClip(x, y, w, h);
 }
 
+/* s centred in the w pixels from x */
 static void center_in(const char *s, int x, int w, uint8_t y, uint8_t color)
 {
     hud_text(s, x + (w - (int)gfx_GetStringWidth(s)) / 2, y, color);
 }
 
+/* s centred on the screen */
+void hud_center(const char *s, uint8_t y, uint8_t color) { center_in(s, 0, SCR_W, y, color); }
+
 /* true (and remember s) when s differs from what the part shows */
-static bool changed(char *shown, const char *s, bool all)
+static bool changed(char *shownNow, const char *s)
 {
-    if (!all && !strcmp(shown, s)) return false;
-    strcpy(shown, s);
+    if (!strcmp(shownNow, s)) return false;
+    strcpy(shownNow, s);
     return true;
+}
+
+/* changed() for a part showing text a in colour col and text b */
+static bool changed2(char *shownNow, uint8_t col, const char *a, const char *b)
+{
+    char k[sizeof shown.info], *p;
+    k[0] = (char)(col + 1);
+    p = s_cat(k + 1, a);
+    *p++ = '\n';
+    s_cat(p, b);
+    return changed(shownNow, k);
 }
 
 /* ---------------------------------------------------------------- logo --- */
@@ -211,24 +232,33 @@ static const uint8_t logoFont[8][9] = {
 void hud_logo(int y)
 {
     static const char word[] = {0, 1, 2, 0, 3, 4, 5, 6, 7}; /* C A L C F R O N T */
-    static const int8_t ox[3] = {3, -2, 0}, oy[3] = {4, -2, 0}, grow[3] = {0, 4, 0};
-    uint8_t pass, l, r, c;
+    /* pass 0 the shadow, 1 the edge (grown by 2 pixels all round), 2 the
+     * gradient (its colour steps every 3 rows) */
+    static const struct {
+        int8_t dx, dy, grow;
+        uint8_t color;
+    } look[3] = {{3, 4, 0, C_SHADOW}, {-2, -2, 4, C_LOGO0}, {0, 0, 0, C_LOGO1}};
+    uint8_t pass, l, r;
     const int s = 4, x0 = (SCR_W - (9 * 8 - 1) * s) / 2;
     for (pass = 0; pass < 3; pass++)
         for (l = 0; l < 9; l++) {
             const uint8_t *g = logoFont[(uint8_t)word[l]];
-            for (r = 0; r < 9; r++)
-                for (c = 0; c < 7; c++) {
-                    /* one rectangle per run of lit pixels in the row */
-                    int x = x0 + (l * 8 + c) * s, yy = y + r * s, n = 0;
-                    while (c + n < 7 && (g[r] & (0x40 >> (c + n)))) n++;
-                    if (!n) continue;
-                    c = (uint8_t)(c + n - 1);
-                    n *= s;
-                    /* pass 0 the shadow, 1 the edge, 2 the gradient */
-                    box(x + ox[pass], yy + oy[pass], n + grow[pass], s + grow[pass],
-                        pass == 0 ? C_SHADOW : pass == 1 ? C_LOGO0 : C_LOGO1 + r / 3);
+            for (r = 0; r < 9; r++) {
+                uint8_t bits = (uint8_t)(g[r] << 1), n; /* bit 7 = the next column */
+                uint8_t color = (uint8_t)(look[pass].color + (pass == 2 ? r / 3 : 0));
+                int x = x0 + l * 8 * s + look[pass].dx;
+                while (bits) {
+                    /* one rectangle per run of n lit pixels */
+                    for (n = 0; bits & 0x80; bits <<= 1) n++;
+                    if (n) {
+                        box(x, y + r * s + look[pass].dy, n * s + look[pass].grow, s + look[pass].grow, color);
+                        x += n * s;
+                    } else {
+                        bits <<= 1;
+                        x += s;
+                    }
                 }
+            }
         }
 }
 
@@ -245,12 +275,10 @@ int hud_keycap(const char *s, int x, uint8_t y)
 
 int hud_lines(const char *s, int x, int y, uint8_t color)
 {
-    char buf[56];
+    gfx_SetTextFGColor(color);
     while (*s) {
-        uint8_t n = 0;
-        while (*s && *s != '\n' && n < sizeof buf - 1) buf[n++] = *s++;
-        buf[n] = 0;
-        hud_text(buf, x, y, color);
+        gfx_SetTextXY(x, y);
+        while (*s && *s != '\n') gfx_PrintChar(*s++);
         y += 11;
         if (*s == '\n') s++;
     }
@@ -258,13 +286,15 @@ int hud_lines(const char *s, int x, int y, uint8_t color)
 }
 
 /* ---------------------------------------------------------- status bar --- */
-/* troop bar: blue = at home, orange = out attacking */
-static void troop_bar(int x, int y, int w, int h, unsigned wCur, unsigned wOut, const char *text, int ty)
+/* troop bar, the status bar's height less a pixel row above and below, w
+ * pixels inside its frame: blue = at home, orange = out attacking */
+static void troop_bar(int x, int w, unsigned wCur, unsigned wOut, const char *text)
 {
-    frame_box(x, y, w + 2, h, C_GREY, C_BARBG);
-    if (wCur) box(x + 1, y + 1, wCur, h - 2, C_BAR);
-    if (wOut) box(x + 1 + wCur, y + 1, wOut, h - 2, C_BARATK);
-    center_in(text, x, w + 2, ty, C_WHITE);
+    uint8_t h = topH - 2;
+    frame_box(x, 1, w + 2, h, C_GREY, C_BARBG);
+    if (wCur) box(x + 1, 2, wCur, h - 2, C_BAR);
+    if (wOut) box(x + 1 + wCur, 2, wOut, h - 2, C_BARATK);
+    center_in(text, x, w + 2, proMode ? 6 : 2, C_WHITE);
 }
 
 /* pro mode: two centred lines in a box framed in the first line's colour */
@@ -288,28 +318,27 @@ void hud_top(void)
     char key[24], buf[24], *p;
     const player_t *me = &g_pl[HUMAN];
     uint16_t pct = land_pct100(HUMAN);
-    uint32_t out = troops_out(HUMAN), max = me->maxTroops ? me->maxTroops : 1, q;
-    unsigned wCur, wOut;
+    uint32_t out = troops_out(HUMAN), max = me->maxTroops ? me->maxTroops : 1;
     const int tw = g_cfg.teams >= 2 ? 46 : 0; /* room for your team's land share */
     const int bw = (proMode ? 178 : 196) - tw;
+    uint32_t q = max / bw + 1; /* troops a pixel of the bar, so that it fits */
+    unsigned wCur = (unsigned)(me->troops >= max ? bw : me->troops / q);
+    unsigned wOut = (unsigned)(out >= max ? bw : out / q);
 
-    q = max / bw + 1;
-    wCur = (unsigned)(me->troops >= max ? bw : me->troops / q);
-    wOut = (unsigned)(out >= max ? bw : out / q);
     if (wCur + wOut > (unsigned)bw) wOut = bw - wCur;
-    if (topAll) box(0, 0, SCR_W, topH, C_PANEL);
+    if (!*shown.top[0]) box(0, 0, SCR_W, topH, C_PANEL); /* after hud_invalidate */
 
     /* the troop bar is keyed by its widths and its text (once a part has
      * changed, its key may be cut up for drawing) */
     buf[0] = (char)(wCur + 1);
     buf[1] = (char)(wOut + 1);
     s_fmt(buf + 2, "%t / %t", me->troops, me->maxTroops);
+    if (changed(shown.top[0], buf)) troop_bar(proMode ? 60 : 1, bw, wCur, wOut, buf + 2);
 
     if (!proMode) {
         /* [==== troops / max ====]  $gold  land% */
-        if (changed(shownTop[0], buf, topAll)) troop_bar(1, 1, bw, 10, wCur, wOut, buf + 2, 2);
         s_fmt(key, "$%n", me->gold);
-        if (changed(shownTop[1], key, topAll)) {
+        if (changed(shown.top[1], key)) {
             box(201 - tw, 0, 66, topH, C_PANEL);
             hud_text(key, 202 - tw, 2, C_YELLOW);
         }
@@ -317,7 +346,7 @@ void hud_top(void)
         p = key;
         if (tw) p = s_fmt(key, "%q ", (int)team_pct100(HUMAN));
         s_pct(p, pct, false);
-        if (changed(shownTop[2], key, topAll)) {
+        if (changed(shown.top[2], key)) {
             int w = (int)gfx_GetStringWidth(p);
             box(268 - tw, 0, SCR_W - 268 + tw, topH, C_PANEL);
             hud_text(p, SCR_W - 2 - w, 2, C_GREEN);
@@ -326,36 +355,34 @@ void hud_top(void)
                 hud_text(key, SCR_W - 8 - w - (int)gfx_GetStringWidth(key), 2, C_CYAN);
             }
         }
-        topAll = false;
         return;
     }
 
     /* pro: [+growth/s | troops out]  [==== troops / max ====]  [$gold | land%] */
-    if (changed(shownTop[0], buf, topAll)) troop_bar(60, 1, bw, 18, wCur, wOut, buf + 2, 6);
     if (tw) { /* [Team | team land%] between the bar and the gold */
         s_pct(key, team_pct100(HUMAN), true);
-        if (changed(shownTop[3], key, topAll)) box2(63 + bw, 44, C_CYAN, "Team", key, C_CYAN);
+        if (changed(shown.top[3], key)) box2(63 + bw, 44, C_CYAN, "Team", key, C_CYAN);
     }
-    p = s_fmt(key, "+%t/s|", me->growth * 10);
+    /* troops gained per tick x 10 ticks a second, shown /10: the same number */
+    p = s_fmt(key, "+%n/s|", me->growth);
     if (out) s_troops(p, out);
-    if (changed(shownTop[1], key, topAll)) {
+    if (changed(shown.top[1], key)) {
         p = second(key);
         box2(1, 56, C_GREEN, key, out ? "" : "idle", C_DIM);
         if (out) {
-            int w = (int)gfx_GetStringWidth(p) + 8;
-            /* crossed swords + troops out attacking */
+            /* crossed swords + troops out attacking, centred under the growth */
+            int x = 29 - (int)((gfx_GetStringWidth(p) + 8) / 2);
             gfx_SetColor(C_BARATK);
-            gfx_Line_NoClip(29 - w / 2, 11, 34 - w / 2, 16);
-            gfx_Line_NoClip(34 - w / 2, 11, 29 - w / 2, 16);
-            hud_text(p, 37 - w / 2, 11, C_BARATK);
+            gfx_Line_NoClip(x, 11, x + 5, 16);
+            gfx_Line_NoClip(x + 5, 11, x, 16);
+            hud_text(p, x + 8, 11, C_BARATK);
         }
     }
     s_fmt(key, "$%n|%p", me->gold, (int)pct);
-    if (changed(shownTop[2], key, topAll)) {
+    if (changed(shown.top[2], key)) {
         p = second(key);
         box2(241, 78, C_YELLOW, key, p, C_GREEN);
     }
-    topAll = false;
 }
 
 /* the tutorial's prompt, in a box above the info line */
@@ -370,14 +397,8 @@ void hud_tip(const char *s)
 /* --------------------------------------------------------------- info --- */
 void hud_info(const char *s, uint8_t color, const char *right)
 {
-    char k[sizeof shownInfo], *p;
     if (!right) right = "";
-    k[0] = (char)(color + 1);
-    p = s_cat(k + 1, s);
-    *p++ = '\n';
-    s_cat(p, right);
-    if (!changed(shownInfo, k, infoAll)) return;
-    infoAll = false;
+    if (!changed2(shown.info, color, s, right)) return;
     box(0, infoY, SCR_W, keysY - infoY, C_BLACK);
     hud_text(s, 2, infoY + 1, color);
     if (*right) {
@@ -392,24 +413,17 @@ void hud_info(const char *s, uint8_t color, const char *right)
 void hud_keys(const char *const *top, const char *const *bottom, const uint8_t *colors)
 {
     uint8_t i, h = (uint8_t)(240 - keysY);
-    if (keysAll) {
-        box(0, keysY, SCR_W, h, C_PANEL);
-        gfx_SetColor(C_GREY);
-        for (i = 1; i < 5; i++) gfx_VertLine_NoClip(i * 64, keysY + 1, h - 2);
-    }
     for (i = 0; i < 5; i++) {
-        char k[sizeof shownKey[0]], *p;
         const char *t = top[i] ? top[i] : "", *b = bottom && bottom[i] ? bottom[i] : "";
         uint8_t col = colors ? colors[i] : C_WHITE;
         int x0 = i * 64;
-        k[0] = (char)(col + 1);
-        p = s_cat(k + 1, t);
-        *p++ = '\n';
-        s_cat(p, b);
-        if (!changed(shownKey[i], k, keysAll)) continue;
-        box(x0 + 1, keysY, 63, h, C_PANEL);
+        if (!changed2(shown.key[i], col, t, b)) continue;
+        box(x0, keysY, 64, h, C_PANEL);
+        if (i) { /* the line left of each key but the first */
+            gfx_SetColor(C_GREY);
+            gfx_VertLine_NoClip(x0, keysY + 1, h - 2);
+        }
         center_in(t, x0, 64, keysY + 2, col);
         center_in(b, x0, 64, keysY + 11, C_YELLOW);
     }
-    keysAll = false;
 }

@@ -15,8 +15,9 @@
 #define SNAP 2    /* a new station this close to a railway joins it */
 #define MAX_HOPS 4 /* OpenFront: no new railway to a station this few hops away */
 
-/* the railway graph: adj[i] lists the stations linked to station i */
-static uint8_t adj[MAX_UNITS][MAX_ADJ];
+/* the railway graph: adj[i] lists the stations linked to station i, bit k
+ * of shapes[i] is the shape of the railway to adj[i][k] (see legs()) */
+static uint8_t adj[MAX_UNITS][MAX_ADJ], shapes[MAX_UNITS];
 static uint16_t nLinks;
 static bool dirty, mend;
 static uint8_t bfsPrev[MAX_UNITS], bfsQ[MAX_UNITS];
@@ -35,37 +36,49 @@ bool is_station(const unit_t *u) { return IS_STATIONABLE(u->type) && BUILT(u) &&
 
 static uint8_t range_tiles(void) { return orig2tiles(110); }
 
-/* Railways run straight along rows and columns with one bend (OpenFront lays
- * them with a turn-averse tile search): from the lower of the two tiles along
- * its row first (f = 0) or along its column first (f = 1), the first of the
- * two over land (land_shape(); the terrain never changes, so it is not kept). */
-static tile_t corner(tile_t a, tile_t b, uint8_t f)
-{
-    tile_t t;
-    if (a > b) t = a, a = b, b = t;
-    return f ? TILE(tx(a), ty(b)) : TILE(tx(b), ty(a));
-}
-
 static uint16_t absd(uint16_t a, uint16_t b) { return a > b ? a - b : b - a; }
 
 /* tiles from a to b along the railway */
 static uint16_t rail_len(tile_t a, tile_t b) { return absd(tx(a), tx(b)) + absd(ty(a), ty(b)); }
 
-/* one tile from `from` toward `to`, on the same row or column (mod 2^16) */
-static uint16_t step(tile_t from, tile_t to)
-{
-    uint16_t s = tx(from) == tx(to) ? g_W : 1;
-    return to < from ? (uint16_t)-s : s;
-}
+/* A railway from a to b as two straight legs: from a to the bend c (d
+ * tiles, steps of s1), then on to b (n tiles in all, steps of s2); steps
+ * are tile offsets (mod 2^16), never used on a leg of no tiles. */
+typedef struct {
+    tile_t c;
+    uint16_t d, n, s1, s2;
+} legs_t;
 
-static tile_t along(tile_t from, tile_t to, uint16_t k) { return (tile_t)(from + (unsigned)step(from, to) * k); }
+/* Railways run straight along rows and columns with one bend (OpenFront lays
+ * them with a turn-averse tile search): from the lower of the two tiles along
+ * its row first (f = 0) or along its column first (f = 1), the first of the
+ * two over land (land_shape(), kept in shapes[]: the terrain never changes).
+ * One row lookup per end: walks and trains use this all the time. */
+static void legs(tile_t a, tile_t b, uint8_t f, legs_t *l)
+{
+    uint16_t ax = tx(a), ay = ty(a), bx = tx(b), by = ty(b), dx = absd(ax, bx), dy = absd(ay, by);
+    l->n = dx + dy;
+    if ((a < b) == !f) { /* along a's row first */
+        l->c = TILE(bx, ay);
+        l->d = dx;
+        l->s1 = 1;
+        l->s2 = g_W;
+    } else { /* along a's column first */
+        l->c = TILE(ax, by);
+        l->d = dy;
+        l->s1 = g_W;
+        l->s2 = 1;
+    }
+    if (l->c < a) l->s1 = (uint16_t)-l->s1;
+    if (b < l->c) l->s2 = (uint16_t)-l->s2;
+}
 
 /* the k-th tile of the railway from a to b */
 static tile_t rail_at(tile_t a, tile_t b, uint8_t f, uint16_t k)
 {
-    tile_t c = corner(a, b, f);
-    uint16_t d = rail_len(a, c);
-    return k <= d ? along(a, c, k) : along(c, b, k - d);
+    legs_t l;
+    legs(a, b, f, &l);
+    return k <= l.d ? (tile_t)(a + (unsigned)l.s1 * k) : (tile_t)(l.c + (unsigned)l.s2 * (k - l.d));
 }
 
 enum { W_LAND, W_DRAW, W_ERASE, W_REDRAW };
@@ -73,10 +86,12 @@ enum { W_LAND, W_DRAW, W_ERASE, W_REDRAW };
  * all are land, the others set or clear them in the railway bitmap */
 static bool walk(tile_t a, tile_t b, uint8_t f, uint8_t op)
 {
-    tile_t c = corner(a, b, f), t = a;
-    uint16_t k, n = rail_len(a, b), d = rail_len(a, c), s1 = step(a, c), s2 = step(c, b);
-    for (k = 1; k < n; k++) {
-        t = (tile_t)(t + (k <= d ? s1 : s2));
+    legs_t l;
+    tile_t t = a;
+    uint16_t k;
+    legs(a, b, f, &l);
+    for (k = 1; k < l.n; k++) {
+        t = (tile_t)(t + (k <= l.d ? l.s1 : l.s2));
         if (op == W_LAND) {
             if (!IS_LAND(g_map[t])) return false;
         } else {
@@ -117,13 +132,30 @@ static uint8_t slot_of(uint8_t a, uint8_t b)
     return k;
 }
 
-static uint8_t shape(uint8_t a, uint8_t b) { return land_shape(g_un[a].pos, g_un[b].pos); }
+/* the shape of the railway between linked stations a and b (kept: the
+ * walk over land that found it gives the same from either end) */
+static uint8_t shape(uint8_t a, uint8_t b)
+{
+    uint8_t f = (shapes[a] >> slot_of(a, b)) & 1;
+#ifdef HOST /* PC check: it is what the walk finds */
+    if (f != land_shape(g_un[a].pos, g_un[b].pos)) __builtin_trap();
+#endif
+    return f;
+}
+
+/* a's half of a railway of shape f to b */
+static void add_adj(uint8_t a, uint8_t b, uint8_t f)
+{
+    uint8_t k = slot_of(a, NONE);
+    adj[a][k] = b;
+    shapes[a] = (uint8_t)((shapes[a] & ~(1u << k)) | (unsigned)f << k);
+}
 
 /* lay a railway of shape f between stations a and b */
 static void link(uint8_t a, uint8_t b, uint8_t f)
 {
-    adj[a][slot_of(a, NONE)] = b;
-    adj[b][slot_of(b, NONE)] = a;
+    add_adj(a, b, f);
+    add_adj(b, a, f);
     walk(g_un[a].pos, g_un[b].pos, f, W_DRAW);
     nLinks++;
 }
@@ -181,12 +213,13 @@ static bool snap(uint8_t s)
     uint8_t i, k, j, f1, f2;
     for (i = 0; i < g_unHi; i++)
         for (k = 0; k < MAX_ADJ; k++) {
-            tile_t a = g_un[i].pos, b, c;
+            tile_t a = g_un[i].pos, b;
+            legs_t l;
             if ((j = adj[i][k]) == NONE || j < i) continue;
             b = g_un[j].pos;
             if (!by_box(x, y, a, b)) continue; /* the railway stays in that box */
-            c = corner(a, b, shape(i, j));
-            if (!by_box(x, y, a, c) && !by_box(x, y, c, b)) continue;
+            legs(a, b, shape(i, j), &l);
+            if (!by_box(x, y, a, l.c) && !by_box(x, y, l.c, b)) continue;
             if ((f1 = land_shape(a, p)) == NONE || (f2 = land_shape(p, b)) == NONE) continue;
             unlink(i, j);
             link(i, s, f1);
@@ -234,37 +267,48 @@ static void connect(uint8_t s, const uint8_t *st, const uint16_t *sx, const uint
     }
 }
 
+/* is (x, y) within r of one of the n factories at columns fx[] and rows
+ * fx[MAX_UNITS...]? near()'s test without its row lookups: with many
+ * stations and factories (team games) this is most of an update */
+static bool by_factory(const uint16_t *fx, uint8_t n, uint16_t x, uint16_t y, uint8_t r)
+{
+    const uint16_t *fy = fx + MAX_UNITS;
+    while (n--) {
+        unsigned dx = absd(*fx++, x), dy = absd(*fy++, y);
+        if (dx <= r && dy <= r && (uint16_t)(dx * dx + dy * dy) <= r * r) return true;
+    }
+    return false;
+}
+
 /* Station changes since the last call: railways of stations that are gone
  * are taken up, new stations join the network in slot order. A full rebuild
  * (loading a game) is this from an empty network. */
 static void update(void)
 {
     uint8_t i, sa, nf = 0, ns = 0, np = 0, r = range_tiles();
-    /* scratch (free here, bfs() keeps to its own): the finished factories,
-     * the stations with their columns and rows, the new stations */
-    uint8_t *fac = bfsQ;
-    uint16_t *sx = g_mem->vlist, *sy = sx + MAX_UNITS;
-    uint8_t *st = (uint8_t *)(sy + MAX_UNITS), *nw = st + MAX_UNITS;
+    /* scratch (free here, bfs() keeps to its own): the stations' and the
+     * finished factories' columns and rows, the stations, the new ones */
+    uint16_t *sx = g_mem->vlist, *sy = sx + MAX_UNITS, *fx = sy + MAX_UNITS, *fy = fx + MAX_UNITS;
+    uint8_t *st = (uint8_t *)(fy + MAX_UNITS), *nw = st + MAX_UNITS;
     dirty = false;
     for (i = 0; i < g_unHi; i++)
-        if (g_un[i].type == U_FACTORY && BUILT(&g_un[i])) fac[nf++] = i;
+        if (g_un[i].type == U_FACTORY && BUILT(&g_un[i])) {
+            fx[nf] = tx(g_un[i].pos);
+            fy[nf++] = ty(g_un[i].pos);
+        }
     for (i = 0; i < g_unHi; i++) {
         unit_t *u = &g_un[i];
-        bool now = false;
+        uint16_t x, y;
         if (!IS_STATIONABLE(u->type)) continue; /* deleted stations went in rail_gone() */
-        if (BUILT(u))
-            for (sa = 0; sa < nf; sa++)
-                if (near(g_un[fac[sa]].pos, u->pos, r)) {
-                    now = true;
-                    break;
-                }
-        if (!now) {
+        x = tx(u->pos);
+        y = ty(u->pos);
+        if (!BUILT(u) || !by_factory(fx, nf, x, y, r)) {
             if (u->aux & 1) drop(i);
             u->aux &= (uint8_t)~1;
             continue;
         }
-        sx[ns] = tx(u->pos);
-        sy[ns] = ty(u->pos);
+        sx[ns] = x;
+        sy[ns] = y;
         st[ns++] = i;
         if (!(u->aux & 1)) nw[np++] = i;
     }
@@ -332,7 +376,7 @@ void factory_tick(uint8_t i)
     unit_t *f = &g_un[i], *t;
     uint8_t p = f->owner, qt, k, cur, n = 0, pick, hop, l;
     uint16_t lv;
-    uint32_t rate;
+    unsigned rate; /* below 2^16: lv is at most MAX_UNITS * MAX_LEVEL */
 
     if (!is_station(f) || (((uint8_t)g_tick + i) & 7)) return;
     if (f->timer) return; /* cooldown */
@@ -341,7 +385,7 @@ void factory_tick(uint8_t i)
     /* OpenFront: rate = (factories + 20) * 165 / 21, sped up for small
      * economies; checked every 8 ticks instead of every tick */
     lv = levels_of(p, U_FACTORY);
-    rate = ((uint32_t)(lv + 20) * 165 / 21) / 8;
+    rate = (lv + 20u) * 165 / 21 / 8;
     if (lv < 6) rate = rate * 256 / (256 + ((128u * ((6 - lv) * 256 / 5)) >> 8) / (lv ? lv : 1));
     rate = rate * TRAIN_CAP / (TRAIN_CAP - g_nTrain);
     if (!rate) rate = 1;
@@ -373,16 +417,13 @@ void factory_tick(uint8_t i)
     f->timer = 10;
 }
 
+/* what a stop pays the train's owner (and the station's): OpenFront's
+ * rates, 5000 less for each stop past the 9th, at least 5000 */
 static uint32_t train_gold(uint8_t owner, uint8_t stationOwner, uint16_t stops)
 {
-    int32_t g;
-    if (stationOwner == owner)
-        g = 10000;
-    else if (ALLIED(owner, stationOwner))
-        g = 35000;
-    else
-        g = 25000;
-    if (stops > 9) g -= (int32_t)(stops - 9) * 5000;
+    int g = stationOwner == owner ? 10000 : ALLIED(owner, stationOwner) ? 35000 : 25000;
+    if (stops > 15) stops = 15; /* every rate is down to 5000 by then (24-bit maths) */
+    if (stops > 9) g -= (stops - 9) * 5000;
     if (g < 5000) g = 5000;
     return gold_mul((uint32_t)g);
 }

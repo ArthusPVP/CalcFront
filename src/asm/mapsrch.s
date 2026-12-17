@@ -59,7 +59,8 @@ L_KM1	= -58
 L_POOL	= -59
 L_D	= -60
 L_DIR	= -100			; 4 x 10 bytes
-FRAME	= 100
+L_NHB	= -103			; 4 - hb: the first child of the entry at p is at 2p + 4 - hb
+FRAME	= 103
 D_OFS	= 0
 D_CD	= 3
 D_BACK	= 6
@@ -82,6 +83,10 @@ _search_loop:
 	add	hl, de
 	ld	(ix + L_HB), hl
 	ex	de, hl
+	ld	hl, 4
+	or	a, a
+	sbc	hl, de
+	ld	(ix + L_NHB), hl
 	or	a, a
 	sbc	hl, hl
 	ld	a, (_map_srch + S_HN)
@@ -130,40 +135,24 @@ _search_loop:
 	inc	hl
 	ld	d, (hl)
 	ld	(ix + L_BUD), de
-	lea	iy, ix + L_DIR		; the directions
-	ld	hl, 1			; right
-	ld	(iy + D_OFS), hl
-	ld	(iy + D_CD), hl
-	ld	hl, 010108h		; back 1 << 3, side 1, x + 1
-	ld	(iy + D_BACK), hl
-	ld	(iy + D_SY), 0
-	ld	hl, -1			; left
-	ld	(iy + DSIZE + D_OFS), hl
-	ld	(iy + DSIZE + D_CD), hl
-	ld	hl, 0FF0200h		; back 0, side 2, x - 1
-	ld	(iy + DSIZE + D_BACK), hl
-	ld	(iy + DSIZE + D_SY), 0
-	ld	hl, (_g_W)		; down
+	ld	hl, .Ldirs		; the directions: copy the table, then
+	lea	de, ix + L_DIR		; fill in the map's row and cell strides
+	ld	bc, 4 * DSIZE
+	ldir
+	lea	iy, ix + L_DIR
+	ld	hl, (_g_W)		; down: +W, up: -W
 	ld	de, 0
 	ld	e, l
 	ld	d, h
 	ld	(iy + 2 * DSIZE + D_OFS), de
-	ld	hl, 000418h		; back 3 << 3, side 4, x + 0
-	ld	(iy + 2 * DSIZE + D_BACK), hl
-	ld	(iy + 2 * DSIZE + D_SY), 1
-	or	a, a			; up
+	or	a, a
 	sbc	hl, hl
 	sbc	hl, de
 	ld	(iy + 3 * DSIZE + D_OFS), hl
-	ld	hl, 000810h		; back 2 << 3, side 8, x + 0
-	ld	(iy + 3 * DSIZE + D_BACK), hl
-	ld	(iy + 3 * DSIZE + D_SY), 0FFh
-	or	a, a			; cell steps down and up
-	sbc	hl, hl
-	ld	a, (_map_cW)
-	ld	l, a
-	ld	(iy + 2 * DSIZE + D_CD), hl
-	ex	de, hl
+	ld	a, (_map_cW)		; cells down: +cW, up: -cW
+	ld	e, a
+	ld	d, 0
+	ld	(iy + 2 * DSIZE + D_CD), de
 	or	a, a
 	sbc	hl, hl
 	sbc	hl, de
@@ -190,68 +179,63 @@ _search_loop:
 	inc	hl
 	ld	de, (hl)
 	ld	(ix + L_LT), de
-.Ldn:					; IY = hole
+	ld	bc, (ix + L_NHB)
+.Ldn:					; IY = hole, BC = 4 - hb
 	lea	hl, iy + 0
-	ld	de, (ix + L_HB)
-	or	a, a
-	sbc	hl, de
-	lea	de, iy + 4
-	add	hl, de			; first child
+	add	hl, hl
+	add	hl, bc			; first child (2 * hole wraps: mod 2^24)
 	ld	de, (ix + L_HP)
 	or	a, a
 	sbc	hl, de
 	jr	nc, .Ldn_end		; beyond the end
-	add	hl, de
-	push	hl
-	ld	bc, 4
-	add	hl, bc
-	or	a, a
-	sbc	hl, de			; second child before the end?
-	pop	hl
-	jr	nc, .Ldn_one
-	ld	bc, (hl)		; the smaller child
-	push	hl
+	ld	a, l			; child - end = -4: no second child
+	cp	a, 0FCh
+	jr	nz, .Ldn_c
+	ld	a, h
+	inc	a
+.Ldn_c:
+	add	hl, de			; HL = first child (Z kept)
+	jr	z, .Ldn_one
+	ld	de, (hl)		; the smaller child (the second if its key is lower)
 	inc	hl
 	inc	hl
 	inc	hl
 	inc	hl
-	ld	hl, (hl)
-	or	a, a
-	sbc.sis	hl, bc
-	pop	hl
-	jr	nc, .Ldn_one
+	ld	a, (hl)
+	sub	a, e
 	inc	hl
+	ld	a, (hl)
+	sbc	a, d
+	dec	hl
+	jr	c, .Ldn_one
+	dec	hl
+	dec	hl
+	dec	hl
+	dec	hl
+.Ldn_one:				; HL = child: its key >= last key: the hole is the place
+	ld	a, (hl)
+	sub	a, (ix + L_LK)
 	inc	hl
-	inc	hl
-	inc	hl
-.Ldn_one:
-	push	hl
-	ld	hl, (hl)
-	ld	de, (ix + L_LK)
-	or	a, a
-	sbc.sis	hl, de
-	pop	hl
-	jr	nc, .Ldn_end		; child key >= last key: the hole is its place
-	ld	de, (hl)		; child up into the hole
-	ld	(iy + 0), de
-	inc	hl
-	inc	hl
+	ld	a, (hl)
+	sbc	a, (ix + L_LK + 1)
+	jr	nc, .Ldn_end
+	inc	hl			; child up into the hole
 	inc	hl
 	ld	a, (hl)
 	ld	(iy + 3), a
 	dec	hl
 	dec	hl
 	dec	hl
+	ld	de, (hl)
+	ld	(iy + 0), de
 	push	hl
 	pop	iy
 	jr	.Ldn
 .Ldn_end:
-	ld	hl, (ix + L_LK)
-	ld	(iy + 0), l
-	ld	(iy + 1), h
-	ld	hl, (ix + L_LT)
-	ld	(iy + 2), l
-	ld	(iy + 3), h
+	ld	hl, (ix + L_LK)		; the last entry: key, tile low byte
+	ld	(iy + 0), hl
+	ld	a, (ix + L_LT + 1)
+	ld	(iy + 3), a
 
 	ld	hl, (ix + L_T)		; the goal?
 	ld	de, (_map_srch + S_TO)
@@ -515,30 +499,29 @@ _search_loop:
 	and	a, 0FCh
 	ld	l, a
 	add	hl, de
-	push	hl
-	ld	hl, (hl)
-	add.sis	hl, bc
-	pop	hl
+	ld	a, (hl)			; parent key + BC carries iff it is > key
+	add	a, c
+	inc	hl
+	ld	a, (hl)
+	adc	a, b
 	jr	nc, .Lup_end
-	push	de			; parent down into the hole
-	ld	de, (hl)
-	ld	(iy + 0), de
-	inc	hl
-	inc	hl
+	inc	hl			; parent down into the hole
 	inc	hl
 	ld	a, (hl)
 	ld	(iy + 3), a
 	dec	hl
 	dec	hl
 	dec	hl
+	push	de
+	ld	de, (hl)
+	ld	(iy + 0), de
 	pop	de
 	push	hl
 	pop	iy
 	jr	.Lup
 .Lup_end:
-	ld	hl, (ix + L_NMV)
-	ld	(iy + 0), l
-	ld	(iy + 1), h
+	ld	hl, (ix + L_NMV)	; key (its third byte is overwritten next)
+	ld	(iy + 0), hl
 	ld	hl, (ix + L_NT)
 	ld	(iy + 2), l
 	ld	(iy + 3), h
@@ -706,6 +689,18 @@ _search_loop:
 	ld	a, e
 	and	a, 3
 	ret
+; the 4 directions in g_dirofs order (D_* fields; strides of down and up
+; filled in at run time): offset, cell step, back bits (direction ^ 1 at
+; bit 3), toward-goal bit, x step, y step
+.Ldirs:
+	.d24	1, 1
+	.byte	08h, 1, 1, 0		; right
+	.d24	-1, -1
+	.byte	00h, 2, 0FFh, 0		; left
+	.d24	0, 0
+	.byte	18h, 4, 0, 1		; down
+	.d24	0, 0
+	.byte	10h, 8, 0, 0FFh		; up
 .Lfunc_end:
 	.size	_search_loop, .Lfunc_end-_search_loop
 
