@@ -6,6 +6,19 @@
 - save and resume, a clean screen, and a hidden pro mode that shows every number
 - hand-optimised eZ80 code: the full 10 ticks per second, even on Large maps with 30 players
 
+### New in 1.1
+
+- **Team matches** (2 teams or more, teammates allied for good) and **Purgatory**: you alone against every bot, with faster troop growth and gold
+- **Play on after a win**, or watch after a defeat
+- **Enclaves**: land you fully surround (no coast, no fallout, no ally) becomes yours
+- **Bots fire every missile**: hydrogen bombs at big enemies, MIRVs at whoever is about to win; MIRV warheads grow with the target's land (20 to 250); hydrogen bombs and MIRVs show their blast circle before firing
+- **Railways** run straight with one bend, as in OpenFront
+- **A tutorial** (title screen > Help > Tutorial), a **Stats** screen and an **About** page
+- **9 new maps**: France, Antarctica, China, Germany, the United States, Russia, Turkiye, India and The Box (24 in all)
+- **Faster and smoother in long games**: fewer and shorter lag spikes (boat launches, trade routes, warships, nukes, rails), smoother scrolling and nuke aiming
+- **Smaller**: still one `CALCFRNT.8xp` (62.7 KB) with all of the above
+- Clearer HUD colours, a cursor visible on every colour, and a "Not enough free RAM" screen that explains how to free memory
+
 **CalcFront.zip** contains the game (`CALCFRNT.8xp`), the tutorial (`CFTUTOR.8xv`: title screen > Help > Tutorial) and all the maps (`maps/*.8xv`) for the TI-84 Plus CE.
 
 ### You also need the CE C libraries

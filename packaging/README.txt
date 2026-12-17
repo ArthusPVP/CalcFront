@@ -25,7 +25,7 @@ WHAT IS IN THIS ZIP
      arTIfiCE (https://yvantt.github.io/arTIfiCE/) brings them back; check its
      page for the OS versions it supports.
 
-   The game needs about 130 KB of free RAM while it runs (108 KB for the
+   The game needs about 125 KB of free RAM while it runs (103 KB for the
    program, 21 KB of work memory).
 
 NOT ENOUGH FREE RAM / ERR:MEMORY
